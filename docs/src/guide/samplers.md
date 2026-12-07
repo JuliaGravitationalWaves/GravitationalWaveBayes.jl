@@ -27,7 +27,7 @@ documents every one. Most runs only need these:
 | `smc_moves` | `"nuts"` (default) or `"rw"` | mutation kernel. Random walk needs only likelihoods, which is cheaper for the precessing and EOB models |
 | `smc_nuts_beta` | e.g. `0.05` | with `smc_moves = "rw"`: switch to NUTS from this β on (a hybrid) |
 | `smc_max_mutate` | 20 – 400 | cap on mutation draws per stage |
-| `smc_online_kde` / `smc_online_flow` | `true` | global independence proposals fitted to the current particles (the flow is GPU only). They help particles jump between modes |
+| `smc_online_kde` / `smc_online_flow` | `true` | global independence proposals fitted to the current particles. The flow trains on the CPU unless `smc_flow_device = true` puts it on the GPU. They help particles jump between modes |
 | `max_treedepth` | 5 – 7 | NUTS tree-depth cap |
 | `seed` | any integer | reproducibility |
 

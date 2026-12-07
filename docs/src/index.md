@@ -32,7 +32,7 @@ using Pkg
 Pkg.add(["GravitationalWaveBayes", "GravitationalWaveData", "GravitationalWaveforms"])
 ```
 
-Write a config (here an injection into two simulated O4 detectors), then run it:
+Write a run config (a TOML file; [Your first analysis](generated/01_first_analysis.md) has a complete one), then run it:
 
 ```julia
 using GravitationalWaveBayes
@@ -49,7 +49,7 @@ main("my_run.toml")      # writes chain.jls, smc_summary.txt, ... to [output] di
 | run my first analysis in a few minutes on a laptop | [Your first analysis](generated/01_first_analysis.md) |
 | understand the parameters, units and conventions | [How an analysis works](guide/overview.md) |
 | evaluate the likelihood and its gradient myself | [The likelihood and its gradient](generated/02_likelihood_and_gradients.md) |
-| load, check and plot results (corner plots, traces, comparisons) | [Working with results](generated/03_working_with_results.md) |
+| load, check and plot results (corner plots, diagnostics, comparisons) | [Working with results](generated/03_working_with_results.md) |
 | run injection campaigns and P-P tests | [Injection studies](generated/04_injection_studies.md), [Large studies](guide/studies.md) |
 | analyse a real event | [GW150914 on real data](generated/05_gw150914.md) |
 | get source-frame masses and redshifts | [Source frame and cosmology](generated/06_source_frame_cosmology.md) |

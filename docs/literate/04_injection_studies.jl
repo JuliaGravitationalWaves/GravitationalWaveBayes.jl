@@ -104,8 +104,13 @@ write(base, config);
 # run directory (`inj_<i>/`) for closer inspection.
 
 include(joinpath(PKG, "scripts", "pp_test.jl"))
-t_study = @elapsed pp_main(base, NINJ, outdir, 1; keep_chains=true)
+#md t_study = @elapsed open(joinpath(outdir, "pp_log.txt"), "w") do io  # the website keeps the 8 run logs out of the page
+#md     redirect_stdout(() -> pp_main(base, NINJ, outdir, 1; keep_chains=true), io)
+#md end
+#nb t_study = @elapsed pp_main(base, NINJ, outdir, 1; keep_chains=true)
 @printf("%d injections in %.0f s\n", NINJ, t_study)
+
+#md # (On this page the runs' logs went to `pp_log.txt` in the output directory; the notebook prints them live.)
 
 # ## The results table
 #

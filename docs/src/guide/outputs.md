@@ -36,7 +36,7 @@ For SMC every draw is a posterior sample. For NUTS, drop the warmup draws first:
     `config_used.toml`. With `time_ref_frequency`, row 6 is the reference-frequency arrival time, not `t_c`.
 
 [Working with results](../generated/03_working_with_results.md) builds a loader that applies these conversions and
-plots corner plots, traces and comparisons. The repository also has command-line summaries:
+draws corner plots, run diagnostics and comparisons between runs. The repository also has command-line summaries:
 
 ```
 julia --project=. scripts/analyze_run.jl runs/<dir>                       # means, sds, z-scores against an injection

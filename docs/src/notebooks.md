@@ -13,9 +13,9 @@ both a two-minute laptop test and a production GPU run.
 |---|---|---|
 | `01_first_analysis.ipynb` | minutes, CPU | injection into simulated O4 detectors, SMC, corner plot against the truth |
 | `02_likelihood_and_gradients.ipynb` | a minute, CPU | builds data, evaluates batched likelihoods and Enzyme gradients by hand |
-| `03_working_with_results.ipynb` | seconds | loads any run directory: physical parameters, corner plots, traces, diagnostics, comparing runs |
+| `03_working_with_results.ipynb` | seconds | loads any run directory: physical parameters, corner plots, diagnostics, comparing runs |
 | `04_injection_studies.ipynb` | minutes (CPU) to hours (GPU) | injection campaign, P-P plot, recovery summary |
-| `05_gw150914.ipynb` | minutes, CPU | real GWOSC data: PSDs, whitened data, posterior, comparison with GWTC-2.1 |
+| `05_gw150914.ipynb` | minutes, CPU | real GWOSC data: data spectra and PSDs, posterior, evidence, comparison with GWTC-2.1 |
 | `06_source_frame_cosmology.ipynb` | seconds | redshift, source-frame masses, cosmological distance prior |
 | `07_gpu_production.ipynb` | hours, GPU | production GW150914 analyses with the precessing higher-mode models |
 

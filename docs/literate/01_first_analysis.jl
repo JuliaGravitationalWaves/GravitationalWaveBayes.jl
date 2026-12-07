@@ -130,7 +130,8 @@ write(cfgpath, config);
 #
 # The log shows the injection's signal-to-noise ratio, then one line per SMC stage. Each stage raises the inverse
 # temperature β from 0 (prior) towards 1 (posterior) by as much as the particles allow, and the running
-# log-evidence `logZ` is updated as it goes.
+# log-evidence `logZ` is updated as it goes. (The `Sampler: NUTS ... nsteps=200` line echoes the `[sampler]` table;
+# with `method = "smc"` the NUTS step counts are not used.)
 
 include(joinpath(PKG, "scripts", "run_from_config.jl"))
 t_run = @elapsed main(cfgpath)
