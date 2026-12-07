@@ -22,6 +22,15 @@ Likelihood options:
 phase and distance marginalization, calibration uncertainty (sampled spline nodes, or marginalized for the
 precessing HM models), detector-frame time reference, multi-detector data, relative binning.
 
+## Documentation and tutorials
+
+The [documentation](https://juliagravitationalwaves.github.io/GravitationalWaveBayes.jl/stable/) has a user guide
+(parameters and conventions, models, samplers, outputs, GPUs, large studies, the full config reference) and tutorials
+that run on a laptop CPU in minutes: a first injection analysis, the likelihood and its Enzyme gradient, working
+with results (corner plots, diagnostics, comparisons), injection studies and P-P tests, GW150914 on real data,
+source-frame masses and cosmology, and production GPU runs. Every tutorial is also a Jupyter notebook in
+[`notebooks/`](notebooks/), next to interactive Pluto notebooks for exploring the likelihood and posteriors.
+
 ## Usage
 
 Runs are driven by TOML configs:
