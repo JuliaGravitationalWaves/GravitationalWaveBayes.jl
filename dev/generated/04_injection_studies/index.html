@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/><meta name="referrer" content="no-referrer"/><title>Injection studies and P-P tests · GravitationalWaveBayes.jl</title><meta name="title" content="Injection studies and P-P tests · GravitationalWaveBayes.jl"/><meta property="og:title" content="Injection studies and P-P tests · GravitationalWaveBayes.jl"/><meta property="twitter:title" content="Injection studies and P-P tests · GravitationalWaveBayes.jl"/><meta name="description" content="Documentation for GravitationalWaveBayes.jl."/><meta property="og:description" content="Documentation for GravitationalWaveBayes.jl."/><meta property="twitter:description" content="Documentation for GravitationalWaveBayes.jl."/><meta property="og:url" content="https://juliagravitationalwaves.github.io/GravitationalWaveBayes.jl/generated/04_injection_studies/"/><meta property="twitter:url" content="https://juliagravitationalwaves.github.io/GravitationalWaveBayes.jl/generated/04_injection_studies/"/><link rel="canonical" href="https://juliagravitationalwaves.github.io/GravitationalWaveBayes.jl/generated/04_injection_studies/"/><script data-outdated-warner src="../../assets/warner.js"></script><link href="https://cdnjs.cloudflare.com/ajax/libs/lato-font/3.0.0/css/lato-font.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/juliamono/0.63.2/juliamono.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/fontawesome.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/solid.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/brands.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.8/katex.min.css" rel="stylesheet" type="text/css"/><script>documenterBaseURL="../.."</script><script src="https://cdnjs.cloudflare.com/ajax/libs/require.js/2.3.6/require.min.js" data-main="../../assets/documenter.js"></script><script src="../../search_index.js"></script><script src="../../siteinfo.js"></script><script src="../../../versions.js"></script><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-mocha.css" data-theme-name="catppuccin-mocha"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-macchiato.css" data-theme-name="catppuccin-macchiato"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-frappe.css" data-theme-name="catppuccin-frappe"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-latte.css" data-theme-name="catppuccin-latte"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/documenter-dark.css" data-theme-name="documenter-dark" data-theme-primary-dark/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/documenter-light.css" data-theme-name="documenter-light" data-theme-primary/><script src="../../assets/themeswap.js"></script></head><body><div id="documenter"><nav class="docs-sidebar"><a class="docs-logo" href="../../"><img src="../../assets/logo.svg" alt="GravitationalWaveBayes.jl logo"/></a><div class="docs-package-name"><span class="docs-autofit"><a href="../../">GravitationalWaveBayes.jl</a></span></div><button class="docs-search-query input is-rounded is-small is-clickable my-2 mx-auto py-1 px-2" id="documenter-search-query">Search docs (Ctrl + /)</button><ul class="docs-menu"><li><a class="tocitem" href="../../">Home</a></li><li><a class="tocitem" href="../../installation/">Installation</a></li><li><span class="tocitem">Tutorials</span><ul><li><a class="tocitem" href="../01_first_analysis/">Your first analysis</a></li><li><a class="tocitem" href="../02_likelihood_and_gradients/">The likelihood and its gradient</a></li><li><a class="tocitem" href="../03_working_with_results/">Working with results</a></li><li class="is-active"><a class="tocitem" href>Injection studies and P-P tests</a><ul class="internal"><li><a class="tocitem" href="#Settings"><span>Settings</span></a></li><li><a class="tocitem" href="#The-base-config"><span>The base config</span></a></li><li><a class="tocitem" href="#Run-the-study"><span>Run the study</span></a></li><li><a class="tocitem" href="#The-results-table"><span>The results table</span></a></li><li><a class="tocitem" href="#The-P-P-plot"><span>The P-P plot</span></a></li><li><a class="tocitem" href="#Recovery-plots"><span>Recovery plots</span></a></li><li><a class="tocitem" href="#Scaling-up"><span>Scaling up</span></a></li></ul></li><li><a class="tocitem" href="../05_gw150914/">GW150914 on real data</a></li><li><a class="tocitem" href="../06_source_frame_cosmology/">Source frame and cosmology</a></li><li><a class="tocitem" href="../07_gpu_production/">Production runs on a GPU</a></li></ul></li><li><span class="tocitem">User guide</span><ul><li><a class="tocitem" href="../../guide/overview/">How an analysis works</a></li><li><a class="tocitem" href="../../guide/models/">Waveform models</a></li><li><a class="tocitem" href="../../guide/samplers/">Choosing a sampler</a></li><li><a class="tocitem" href="../../guide/outputs/">Run outputs</a></li><li><a class="tocitem" href="../../guide/studies/">Large studies</a></li><li><a class="tocitem" href="../../guide/gpu/">Running on GPUs</a></li><li><a class="tocitem" href="../../guide/configs/">Configuration reference</a></li></ul></li><li><a class="tocitem" href="../../notebooks/">Notebooks</a></li><li><span class="tocitem">API Reference</span><ul><li><a class="tocitem" href="../../api/data/">Data, likelihoods and priors</a></li><li><a class="tocitem" href="../../api/sampling/">Samplers</a></li><li><a class="tocitem" href="../../api/tools/">Diagnostics and utilities</a></li></ul></li></ul><div class="docs-version-selector field has-addons"><div class="control"><span class="docs-label button is-static is-size-7">Version</span></div><div class="docs-selector control is-expanded"><div class="select is-fullwidth is-size-7"><select id="documenter-version-selector"></select></div></div></div></nav><div class="docs-main"><header class="docs-navbar"><a class="docs-sidebar-button docs-navbar-link fa-solid fa-bars is-hidden-desktop" id="documenter-sidebar-button" href="#"></a><nav class="breadcrumb"><ul class="is-hidden-mobile"><li><a class="is-disabled">Tutorials</a></li><li class="is-active"><a href>Injection studies and P-P tests</a></li></ul><ul class="is-hidden-tablet"><li class="is-active"><a href>Injection studies and P-P tests</a></li></ul></nav><div class="docs-right"><a class="docs-navbar-link" href="https://github.com/JuliaGravitationalWaves/GravitationalWaveBayes.jl" title="View the repository on GitHub"><span class="docs-icon fa-brands"></span><span class="docs-label is-hidden-touch">GitHub</span></a><a class="docs-navbar-link" href="https://github.com/JuliaGravitationalWaves/GravitationalWaveBayes.jl/blob/main/docs/literate/04_injection_studies.jl" title="Edit source on GitHub"><span class="docs-icon fa-solid"></span></a><a class="docs-settings-button docs-navbar-link fa-solid fa-gear" id="documenter-settings-button" href="#" title="Settings"></a><a class="docs-article-toggle-button fa-solid fa-chevron-up" id="documenter-article-toggle-button" href="javascript:;" title="Collapse all docstrings"></a></div></header><article class="content" id="documenter-page"><h1 id="Injection-studies-and-P-P-tests"><a class="docs-heading-anchor" href="#Injection-studies-and-P-P-tests">Injection studies and P-P tests</a><a id="Injection-studies-and-P-P-tests-1"></a><a class="docs-heading-anchor-permalink" href="#Injection-studies-and-P-P-tests" title="Permalink"></a></h1><p>One injection tells you a run worked once. An injection <strong>study</strong> tells you whether the whole pipeline (likelihood, prior and sampler) gives calibrated posteriors. The standard test is the probability–probability (P-P) test, also called simulation-based calibration:</p><ol><li>draw the true parameters from the prior,</li><li>simulate data and analyse it with the same prior,</li><li>record the posterior percentile of each truth.</li></ol><p>If everything is right, each parameter&#39;s percentiles are uniform on [0, 1]. Equivalently, the true value falls inside the X% credible interval in X% of injections.</p><p>This tutorial runs a small study end to end with <code>scripts/pp_test.jl</code> on a CPU and plots the results. The same notebook scales to a production study on GPUs by changing the settings below; see <a href="../../guide/studies/">Large studies</a>.</p><pre><code class="language-julia hljs">using GravitationalWaveBayes
+using DelimitedFiles, Printf, Serialization, Statistics, TOML
+using CairoMakie</code></pre><h2 id="Settings"><a class="docs-heading-anchor" href="#Settings">Settings</a><a id="Settings-1"></a><a class="docs-heading-anchor-permalink" href="#Settings" title="Permalink"></a></h2><p>A meaningful P-P test needs on the order of 100 injections; detecting small biases needs several hundred. Here we run 8 tiny injections so the notebook finishes in minutes: enough to show every step, but far too few to test calibration. For a real study, set <code>NINJ = 200</code>, <code>NPARTICLES = 1024</code>, <code>DEVICE = &quot;cuda&quot;</code>, and use several processes (see the end of this page).</p><pre><code class="language-julia hljs">NINJ = 8
+NPARTICLES = 128
+DEVICE = &quot;cpu&quot;
+outdir = joinpath(pwd(), &quot;runs&quot;, &quot;pp_study&quot;)</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">&quot;/home/runner/work/GravitationalWaveBayes.jl/GravitationalWaveBayes.jl/docs/build/generated/runs/pp_study&quot;</code></pre><h2 id="The-base-config"><a class="docs-heading-anchor" href="#The-base-config">The base config</a><a id="The-base-config-1"></a><a class="docs-heading-anchor-permalink" href="#The-base-config" title="Permalink"></a></h2><p>The P-P driver takes an ordinary run config. Truths are drawn from its <code>[prior]</code>, any <code>[injection]</code> section is ignored, and the detectors&#39; PSDs (or noise curves) set the noise. This one injects and recovers <code>SEOBNRv5IMRAlignedSpinF2</code> in two O4 detectors with the distance prior uniform in volume, as in a real population. Most injections are therefore distant and quiet. That is intended: calibration must hold at every SNR.</p><pre><code class="language-julia hljs">PKG = pkgdir(GravitationalWaveBayes)
+O4_ASD = joinpath(PKG, &quot;data&quot;, &quot;noise_curves&quot;, &quot;aligo_O4high.txt&quot;)
+config = &quot;&quot;&quot;
+[event]
+trigger_time = 1126259462.4
+duration = 4.0
+f_min = 20.0
+f_max = 512.0
+
+[[detectors]]
+name = &quot;H1&quot;
+asd_file = &#39;$O4_ASD&#39;
+
+[[detectors]]
+name = &quot;L1&quot;
+asd_file = &#39;$O4_ASD&#39;
+
+[model]
+name = &quot;SEOBNRv5IMRAlignedSpinF2&quot;
+
+[prior]
+mc = [25.0, 35.0]
+q = [0.3, 1.0]
+chi1 = [-0.8, 0.8]
+chi2 = [-0.8, 0.8]
+dL = [0.2, 2.0]
+t_c = [-0.05, 0.05]
+distance = &quot;volume&quot;
+
+[likelihood]
+marginalize_phase = true
+marginalize_distance = true
+
+[sampler]
+type = &quot;nuts&quot;
+method = &quot;smc&quot;
+device = &quot;$DEVICE&quot;
+nwalkers = $NPARTICLES
+init = &quot;prior&quot;
+smc_nfinal = 4
+smc_moves = &quot;rw&quot;
+smc_max_mutate = 20
+smc_online_kde = true
+smc_independence_tries = 2
+&quot;&quot;&quot;
+mkpath(outdir)
+base = joinpath(outdir, &quot;base.toml&quot;)
+write(base, config);</code></pre><h2 id="Run-the-study"><a class="docs-heading-anchor" href="#Run-the-study">Run the study</a><a id="Run-the-study-1"></a><a class="docs-heading-anchor-permalink" href="#Run-the-study" title="Permalink"></a></h2><p><code>pp_main(config, N, outdir, first_index; keep_chains)</code> is what <code>scripts/pp_test.jl</code> runs from the command line:</p><pre><code class="nohighlight hljs">julia -t 8 --project=. scripts/pp_test.jl base.toml 8 runs/pp_study 1 1</code></pre><p>It loops over injections in one process, so everything compiles once. After every injection it appends a row to <code>pp_results.csv</code>, so a killed study resumes where it stopped. <code>keep_chains = true</code> also keeps every injection&#39;s run directory (<code>inj_&lt;i&gt;/</code>) for closer inspection.</p><pre><code class="language-julia hljs">include(joinpath(PKG, &quot;scripts&quot;, &quot;pp_test.jl&quot;))
+t_study = @elapsed open(joinpath(outdir, &quot;pp_log.txt&quot;), &quot;w&quot;) do io  # the website keeps the 8 run logs out of the page
+    redirect_stdout(() -&gt; pp_main(base, NINJ, outdir, 1; keep_chains=true), io)
+end
+@printf(&quot;%d injections in %.0f s\n&quot;, NINJ, t_study)</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">8 injections in 252 s</code></pre><p>(On this page the runs&#39; logs went to <code>pp_log.txt</code> in the output directory; the notebook prints them live.)</p><h2 id="The-results-table"><a class="docs-heading-anchor" href="#The-results-table">The results table</a><a id="The-results-table-1"></a><a class="docs-heading-anchor-permalink" href="#The-results-table" title="Permalink"></a></h2><p>One row per injection: SNRs, wall time, the truth and its posterior percentile for every parameter (<code>pct_*</code>), plus derived and joint-coverage columns:</p><pre><code class="language-julia hljs">raw, header = readdlm(joinpath(outdir, &quot;pp_results.csv&quot;), &#39;,&#39;; header=true)
+col(name) = Float64.(raw[:, findfirst(==(name), vec(header))])
+@printf(&quot;network SNR: %s\n&quot;, join((@sprintf(&quot;%.1f&quot;, x) for x in col(&quot;net_snr&quot;)), &quot;, &quot;))
+@printf(&quot;seconds per injection: median %.0f\n&quot;, median(col(&quot;seconds&quot;)))
+filter(startswith(&quot;pct_&quot;), vec(header))</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">12-element Vector{AbstractString}:
+ &quot;pct_mc&quot;
+ &quot;pct_q&quot;
+ &quot;pct_chi1&quot;
+ &quot;pct_chi2&quot;
+ &quot;pct_dL&quot;
+ &quot;pct_t_c&quot;
+ &quot;pct_phase&quot;
+ &quot;pct_ra&quot;
+ &quot;pct_sin_dec&quot;
+ &quot;pct_cos_theta_jn&quot;
+ &quot;pct_psi&quot;
+ &quot;pct_chi_eff&quot;</code></pre><h2 id="The-P-P-plot"><a class="docs-heading-anchor" href="#The-P-P-plot">The P-P plot</a><a id="The-P-P-plot-1"></a><a class="docs-heading-anchor-permalink" href="#The-P-P-plot" title="Permalink"></a></h2><p>For each parameter, plot the fraction of injections whose truth lies inside the credible interval of a given width, against that width. A calibrated pipeline follows the diagonal, within the binomial scatter shown by the grey bands (68%, 95%, 99.7% for this many injections). A curve below the diagonal at high credible levels means overconfident (too narrow) posteriors; one above it means underconfident posteriors.</p><pre><code class="language-julia hljs">function pp_plot(pcts::Dict; title=&quot;&quot;)
+    n = length(first(values(pcts)))
+    x = range(0, 1; length=201)
+    fig = Figure(size=(520, 480))
+    ax = Axis(fig[1, 1]; xlabel=&quot;credible interval&quot;, ylabel=&quot;fraction of injections in interval&quot;, title,
+              limits=((0, 1), (0, 1)), aspect=1)
+    for (z, a) in ((1.0, 0.25), (2.0, 0.15), (3.0, 0.08))             # normal approximation to the binomial
+        s = z .* sqrt.(x .* (1 .- x) ./ n)
+        band!(ax, x, clamp.(x .- s, 0, 1), clamp.(x .+ s, 0, 1); color=(:gray, a))
+    end
+    for (name, p) in sort(collect(pcts))
+        cov = [count(v -&gt; abs(2v - 1) &lt; c, p) / n for c in x]    # central interval of width c holds the truth iff |2 pct - 1| &lt; c
+        lines!(ax, x, cov; label=name)
+    end
+    lines!(ax, [0, 1], [0, 1]; color=:black, linestyle=:dash)
+    axislegend(ax; position=:lt, framevisible=false, labelsize=10)
+    return fig
+end
+pcts = Dict(n =&gt; col(&quot;pct_&quot; * n) for n in (&quot;mc&quot;, &quot;q&quot;, &quot;chi1&quot;, &quot;chi2&quot;, &quot;dL&quot;, &quot;cos_theta_jn&quot;, &quot;chi_eff&quot;))
+pp_plot(pcts; title=&quot;P-P plot, $(size(raw, 1)) injections&quot;)</code></pre><img src="0380e013.png" alt="Example block output" width="520" height="480"/><p>With 8 injections the bands are wide and every curve sits inside them: that says nothing yet. Production P-P tests use 100 or more.</p><p><code>scripts/pp_summary.jl</code> prints the formal tests: one Kolmogorov–Smirnov p-value per parameter, Fisher&#39;s combined p-value, prior-tail masses (does the posterior fill the prior&#39;s tails as often as it should?) and TARP joint coverage. It has no package dependencies, so we run it as a separate process. With 8 injections, ignore the numbers: the tail-mass z-scores in particular need at least 20 injections before their standard errors mean anything (the script only flags them from 20 on).</p><pre><code class="language-julia hljs">run(`$(Base.julia_cmd()) $(joinpath(PKG, &quot;scripts&quot;, &quot;pp_summary.jl&quot;)) $(joinpath(outdir, &quot;pp_results.csv&quot;))`);</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">P-P summary for 8 injections (/home/runner/work/GravitationalWaveBayes.jl/GravitationalWaveBayes.jl/docs/build/generated/runs/pp_study/pp_results.csv)
+  network SNR: median 11.0, range [4.9, 43.6];  max Rhat: median 1.332, worst 4.364
+  mc             KS D=0.240  p=0.682
+  q              KS D=0.252  p=0.623
+  chi1           KS D=0.205  p=0.847
+  chi2           KS D=0.293  p=0.428
+  dL             KS D=0.348  p=0.231
+  t_c            KS D=0.385  p=0.142
+  phase          KS D=0.416  p=0.091
+  ra             KS D=0.344  p=0.242
+  sin_dec        KS D=0.408  p=0.102
+  cos_theta_jn   KS D=0.336  p=0.266
+  psi            KS D=0.262  p=0.574
+  chi_eff        KS D=0.227  p=0.749
+  combined (Fisher) p = 0.3 over 12 parameters
+  region mass (mean posterior mass vs prior mass; z = (mean - prior) / s.e.):
+    chi_eff_lt_0.02          0.0151 vs 0.0200  z=-0.41
+    chi_eff_gt_0.02          0.0020 vs 0.0200  z=-12.22
+    chi_eff_lt_0.1           0.0945 vs 0.1000  z=-0.09
+    chi_eff_gt_0.1           0.0125 vs 0.1000  z=-12.12
+    q_lt_0.02                0.0193 vs 0.0200  z=-0.05
+    q_gt_0.02                0.0085 vs 0.0200  z=-2.66
+    q_lt_0.1                 0.1165 vs 0.1000  z=+0.26
+    q_gt_0.1                 0.0535 vs 0.1000  z=-2.12
+  TARP: KS D=0.301 p=0.395;  mean f 0.429 (0.5);  12 var(f) = 1.39 (1; &gt; 1 over-confident)
+    ECP: 0.10-&gt;0.12  0.25-&gt;0.25  0.50-&gt;0.75  0.75-&gt;0.75  0.90-&gt;0.75  (s.e. &lt;= 0.18)</code></pre><h2 id="Recovery-plots"><a class="docs-heading-anchor" href="#Recovery-plots">Recovery plots</a><a id="Recovery-plots-1"></a><a class="docs-heading-anchor-permalink" href="#Recovery-plots" title="Permalink"></a></h2><p>Percentiles hide the posterior widths. With <code>keep_chains = true</code> each injection&#39;s chain is on disk, so you can plot recovered against injected values with 90% intervals. The marker colour shows the SNR: quiet signals have wide intervals.</p><pre><code class="language-julia hljs">function recovery(param)
+    r = findfirst(==(param), GravitationalWaveBayes.Priors.ROW_NAMES)
+    med, lo, hi = Float64[], Float64[], Float64[]
+    for i in Int.(col(&quot;index&quot;))
+        X = deserialize(joinpath(outdir, &quot;inj_$i&quot;, &quot;chain.jls&quot;)).chain
+        x = vec(X[r, :, :])
+        push!(med, median(x)); push!(lo, quantile(x, 0.05)); push!(hi, quantile(x, 0.95))
+    end
+    return col(&quot;truth_&quot; * param), med, lo, hi
+end
+fig = Figure(size=(800, 360))
+for (k, (param, lab)) in enumerate(((&quot;mc&quot;, &quot;chirp mass 𝓜 [M⊙]&quot;), (&quot;dL&quot;, &quot;distance d_L [Gpc]&quot;)))
+    truth, med, lo, hi = recovery(param)
+    ax = Axis(fig[1, k]; xlabel=&quot;injected $lab&quot;, ylabel=&quot;recovered&quot;)
+    rangebars!(ax, truth, lo, hi; color=(:gray, 0.6))
+    sc = scatter!(ax, truth, med; color=col(&quot;net_snr&quot;), colormap=:viridis, markersize=10)
+    ablines!(ax, 0, 1; color=:black, linestyle=:dash)
+    k == 2 &amp;&amp; Colorbar(fig[1, 3], sc; label=&quot;network SNR&quot;)
+end
+fig</code></pre><img src="9a9553de.png" alt="Example block output" width="800" height="360"/><h2 id="Scaling-up"><a class="docs-heading-anchor" href="#Scaling-up">Scaling up</a><a id="Scaling-up-1"></a><a class="docs-heading-anchor-permalink" href="#Scaling-up" title="Permalink"></a></h2><p>The study above and a production study differ only in size:</p><table><tr><th style="text-align: right">setting</th><th style="text-align: right">here</th><th style="text-align: right">production</th></tr><tr><td style="text-align: right">injections</td><td style="text-align: right">8</td><td style="text-align: right">100–500</td></tr><tr><td style="text-align: right"><code>nwalkers</code></td><td style="text-align: right">128</td><td style="text-align: right">1024–4096</td></tr><tr><td style="text-align: right"><code>smc_max_mutate</code></td><td style="text-align: right">20</td><td style="text-align: right">100–400</td></tr><tr><td style="text-align: right">device</td><td style="text-align: right">CPU</td><td style="text-align: right">one GPU per process</td></tr></table><p>Split the injections across processes and GPUs with <code>first_index</code>. Every process writes its own <code>pp_results_&lt;first_index&gt;.csv</code> in the shared output directory, and the summary pools them:</p><pre><code class="nohighlight hljs">CUDA_VISIBLE_DEVICES=0 julia -t 4 --project=env scripts/pp_test.jl pp.toml 100 runs/pp   1 &amp;
+CUDA_VISIBLE_DEVICES=1 julia -t 4 --project=env scripts/pp_test.jl pp.toml 100 runs/pp 101 &amp;
+julia scripts/pp_summary.jl runs/pp/pp_results*.csv</code></pre><p>Then rerun this notebook&#39;s plotting cells on the pooled CSVs. <code>scripts/configs/pp_o4_xphm.toml</code> and <code>pp_o4_seobnrv5phm.toml</code> are complete production P-P configs for the precessing higher-mode models, and the <code>pp_smoke_*_cpu.toml</code> configs are their CPU smoke tests.</p><hr/><p><em>This page was generated using <a href="https://github.com/fredrikekre/Literate.jl">Literate.jl</a>.</em></p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../03_working_with_results/">« Working with results</a><a class="docs-footer-nextpage" href="../05_gw150914/">GW150914 on real data »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Wednesday 9 December 2026 22:56">Wednesday 9 December 2026</span>. Using Julia version 1.13.4.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
