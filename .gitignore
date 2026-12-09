@@ -11,3 +11,6 @@ lcov.info
 __pycache__/
 *.pyc
 /runs/
+/docs/src/generated/
+/docs/src/guide/configs.md
+/notebooks/runs/

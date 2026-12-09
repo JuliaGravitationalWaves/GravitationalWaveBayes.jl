@@ -1,10 +1,24 @@
 [deps]
+CairoMakie = "13f3f980-e62b-5c42-98c6-ff1f3baf88f0"
+DelimitedFiles = "8bb1440f-4735-579b-a4ab-409b98df4dab"
 Documenter = "e30172f5-a6a5-5a46-863b-614d45cd2de4"
 GravitationalWaveBayes = "bb89383c-bfde-40d4-a81c-ac32195f53dd"
+GravitationalWaveData = "d4636edc-8908-4226-933a-005f27205ddf"
+GravitationalWaveforms = "203c5322-2995-43d3-9215-1ac0b1a32352"
+Literate = "98b081ad-f1c9-55d3-8b20-4c87d4299306"
+PairPlots = "43a3c2be-4208-490b-832a-a21dcd55d7da"
+Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
+Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
+Serialization = "9e88b42a-f829-5b0c-bbe9-9e923198166b"
+Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
+TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
 
 [sources]
 GravitationalWaveBayes = {path = ".."}
 
 [compat]
+CairoMakie = "0.15"
 Documenter = "1"
+Literate = "2"
+PairPlots = "3"
 julia = "1.13"
