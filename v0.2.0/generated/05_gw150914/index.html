@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/><meta name="referrer" content="no-referrer"/><title>GW150914 on real data · GravitationalWaveBayes.jl</title><meta name="title" content="GW150914 on real data · GravitationalWaveBayes.jl"/><meta property="og:title" content="GW150914 on real data · GravitationalWaveBayes.jl"/><meta property="twitter:title" content="GW150914 on real data · GravitationalWaveBayes.jl"/><meta name="description" content="Documentation for GravitationalWaveBayes.jl."/><meta property="og:description" content="Documentation for GravitationalWaveBayes.jl."/><meta property="twitter:description" content="Documentation for GravitationalWaveBayes.jl."/><meta property="og:url" content="https://juliagravitationalwaves.github.io/GravitationalWaveBayes.jl/generated/05_gw150914/"/><meta property="twitter:url" content="https://juliagravitationalwaves.github.io/GravitationalWaveBayes.jl/generated/05_gw150914/"/><link rel="canonical" href="https://juliagravitationalwaves.github.io/GravitationalWaveBayes.jl/generated/05_gw150914/"/><script data-outdated-warner src="../../assets/warner.js"></script><link href="https://cdnjs.cloudflare.com/ajax/libs/lato-font/3.0.0/css/lato-font.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/juliamono/0.63.2/juliamono.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/fontawesome.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/solid.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/brands.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.8/katex.min.css" rel="stylesheet" type="text/css"/><script>documenterBaseURL="../.."</script><script src="https://cdnjs.cloudflare.com/ajax/libs/require.js/2.3.6/require.min.js" data-main="../../assets/documenter.js"></script><script src="../../search_index.js"></script><script src="../../siteinfo.js"></script><script src="../../../versions.js"></script><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-mocha.css" data-theme-name="catppuccin-mocha"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-macchiato.css" data-theme-name="catppuccin-macchiato"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-frappe.css" data-theme-name="catppuccin-frappe"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-latte.css" data-theme-name="catppuccin-latte"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/documenter-dark.css" data-theme-name="documenter-dark" data-theme-primary-dark/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/documenter-light.css" data-theme-name="documenter-light" data-theme-primary/><script src="../../assets/themeswap.js"></script></head><body><div id="documenter"><nav class="docs-sidebar"><a class="docs-logo" href="../../"><img src="../../assets/logo.svg" alt="GravitationalWaveBayes.jl logo"/></a><div class="docs-package-name"><span class="docs-autofit"><a href="../../">GravitationalWaveBayes.jl</a></span></div><button class="docs-search-query input is-rounded is-small is-clickable my-2 mx-auto py-1 px-2" id="documenter-search-query">Search docs (Ctrl + /)</button><ul class="docs-menu"><li><a class="tocitem" href="../../">Home</a></li><li><a class="tocitem" href="../../installation/">Installation</a></li><li><span class="tocitem">Tutorials</span><ul><li><a class="tocitem" href="../01_first_analysis/">Your first analysis</a></li><li><a class="tocitem" href="../02_likelihood_and_gradients/">The likelihood and its gradient</a></li><li><a class="tocitem" href="../03_working_with_results/">Working with results</a></li><li><a class="tocitem" href="../04_injection_studies/">Injection studies and P-P tests</a></li><li class="is-active"><a class="tocitem" href>GW150914 on real data</a><ul class="internal"><li><a class="tocitem" href="#The-data"><span>The data</span></a></li><li><a class="tocitem" href="#The-run-config"><span>The run config</span></a></li><li><a class="tocitem" href="#Run"><span>Run</span></a></li><li><a class="tocitem" href="#The-posterior"><span>The posterior</span></a></li><li><a class="tocitem" href="#Evidence-for-a-signal"><span>Evidence for a signal</span></a></li><li><a class="tocitem" href="#Comparison-with-GWTC-2.1"><span>Comparison with GWTC-2.1</span></a></li><li><a class="tocitem" href="#Next-steps"><span>Next steps</span></a></li></ul></li><li><a class="tocitem" href="../06_source_frame_cosmology/">Source frame and cosmology</a></li><li><a class="tocitem" href="../07_gpu_production/">Production runs on a GPU</a></li></ul></li><li><span class="tocitem">User guide</span><ul><li><a class="tocitem" href="../../guide/overview/">How an analysis works</a></li><li><a class="tocitem" href="../../guide/models/">Waveform models</a></li><li><a class="tocitem" href="../../guide/samplers/">Choosing a sampler</a></li><li><a class="tocitem" href="../../guide/outputs/">Run outputs</a></li><li><a class="tocitem" href="../../guide/studies/">Large studies</a></li><li><a class="tocitem" href="../../guide/gpu/">Running on GPUs</a></li><li><a class="tocitem" href="../../guide/configs/">Configuration reference</a></li></ul></li><li><a class="tocitem" href="../../notebooks/">Notebooks</a></li><li><span class="tocitem">API Reference</span><ul><li><a class="tocitem" href="../../api/data/">Data, likelihoods and priors</a></li><li><a class="tocitem" href="../../api/sampling/">Samplers</a></li><li><a class="tocitem" href="../../api/tools/">Diagnostics and utilities</a></li></ul></li></ul><div class="docs-version-selector field has-addons"><div class="control"><span class="docs-label button is-static is-size-7">Version</span></div><div class="docs-selector control is-expanded"><div class="select is-fullwidth is-size-7"><select id="documenter-version-selector"></select></div></div></div></nav><div class="docs-main"><header class="docs-navbar"><a class="docs-sidebar-button docs-navbar-link fa-solid fa-bars is-hidden-desktop" id="documenter-sidebar-button" href="#"></a><nav class="breadcrumb"><ul class="is-hidden-mobile"><li><a class="is-disabled">Tutorials</a></li><li class="is-active"><a href>GW150914 on real data</a></li></ul><ul class="is-hidden-tablet"><li class="is-active"><a href>GW150914 on real data</a></li></ul></nav><div class="docs-right"><a class="docs-navbar-link" href="https://github.com/JuliaGravitationalWaves/GravitationalWaveBayes.jl" title="View the repository on GitHub"><span class="docs-icon fa-brands"></span><span class="docs-label is-hidden-touch">GitHub</span></a><a class="docs-navbar-link" href="https://github.com/JuliaGravitationalWaves/GravitationalWaveBayes.jl/blob/main/docs/literate/05_gw150914.jl" title="Edit source on GitHub"><span class="docs-icon fa-solid"></span></a><a class="docs-settings-button docs-navbar-link fa-solid fa-gear" id="documenter-settings-button" href="#" title="Settings"></a><a class="docs-article-toggle-button fa-solid fa-chevron-up" id="documenter-article-toggle-button" href="javascript:;" title="Collapse all docstrings"></a></div></header><article class="content" id="documenter-page"><h1 id="GW150914-on-real-data"><a class="docs-heading-anchor" href="#GW150914-on-real-data">GW150914 on real data</a><a id="GW150914-on-real-data-1"></a><a class="docs-heading-anchor-permalink" href="#GW150914-on-real-data" title="Permalink"></a></h1><p>The first gravitational-wave detection, analysed from the public strain data:</p><ol><li>download the LIGO Hanford and Livingston data from GWOSC,</li><li>look at the noise and the signal,</li><li>run the analysis (IMRPhenomXAS, aligned spins) on a CPU in a few minutes,</li><li>read off the masses, spins and distance, and the evidence for a signal,</li><li>compare with the LVK&#39;s published GWTC-2.1 posterior.</li></ol><p>The CPU settings here give a quick, slightly noisy posterior. For production, see <a href="../07_gpu_production/">Production runs on a GPU</a>, which runs the precessing higher-mode models.</p><pre><code class="language-julia hljs">using GravitationalWaveBayes, GravitationalWaveData
+using Printf, Random, Serialization, Statistics, TOML
+using CairoMakie, PairPlots
+
+NPARTICLES = 256
+DEVICE = &quot;cpu&quot;
+COMPARE_LVK = false   # the documentation build skips the 300 MB GWTC-2.1 download
+PKG = pkgdir(GravitationalWaveBayes)
+outdir = joinpath(pwd(), &quot;runs&quot;, &quot;gw150914_xas&quot;)
+mkpath(outdir)</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">&quot;/home/runner/work/GravitationalWaveBayes.jl/GravitationalWaveBayes.jl/docs/build/generated/runs/gw150914_xas&quot;</code></pre><h2 id="The-data"><a class="docs-heading-anchor" href="#The-data">The data</a><a id="The-data-1"></a><a class="docs-heading-anchor-permalink" href="#The-data" title="Permalink"></a></h2><p><a href="https://github.com/JuliaGravitationalWaves/GravitationalWaveData.jl">GravitationalWaveData.jl</a> downloads the GWOSC file covering a GPS range (here the 4096 s, 4 kHz files around the event, about 125 MB each, cached under <code>~/.cache/gravitationalwavedata</code>):</p><pre><code class="language-julia hljs">trigger_time = 1126259462.4
+h1_path = fetch_open_data(&quot;H1&quot;, 1126256640, 1126260736)
+l1_path = fetch_open_data(&quot;L1&quot;, 1126256640, 1126260736)
+basename.((h1_path, l1_path))</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">(&quot;H-H1_LOSC_4_V1-1126256640-4096.hdf5&quot;, &quot;L-L1_LOSC_4_V1-1126256640-4096.hdf5&quot;)</code></pre><p><a href="../../api/data/#GravitationalWaveBayes.DataIO.build_gwdata_multi-Tuple{AbstractVector{&lt;:AbstractString}, AbstractVector{GravitationalWaveData.Detectors.Detector}}"><code>build_gwdata_multi</code></a> conditions the data as the run will. It takes a 4 s Tukey-windowed segment ending 2 s after the trigger and Fourier transforms it, and estimates each detector&#39;s PSD from 1024 s of nearby data (median Welch):</p><pre><code class="language-julia hljs">data = build_gwdata_multi([h1_path, l1_path], [H1, L1]; trigger_time, duration=4.0, post_trigger=2.0,
+                          psd_segment=1024.0, f_min=20.0, f_max=512.0)
+freqs = data[1].freqs
+
+fig = Figure(size=(700, 400))
+ax = Axis(fig[1, 1]; xscale=log10, yscale=log10, xlabel=&quot;frequency [Hz]&quot;, ylabel=&quot;strain [1/√Hz]&quot;,
+          title=&quot;GW150914: data and noise&quot;)
+for (d, name, c) in zip(data, (&quot;H1&quot;, &quot;L1&quot;), Makie.wong_colors())
+    lines!(ax, freqs, 2 .* sqrt.(freqs) .* abs.(d.strain); color=(c, 0.35))
+    lines!(ax, freqs, sqrt.(d.psd); color=c, linewidth=2, label=&quot;$name ASD&quot;)
+end
+axislegend(ax; position=:rt)
+fig</code></pre><img src="98a64e67.png" alt="Example block output" width="700" height="400"/><p>The thin lines are the data, <span>$2\sqrt f|\tilde d(f)|$</span>; the thick ones the noise amplitude spectral density. The narrow spikes are instrumental lines (calibration lines, the 60 Hz mains and harmonics, suspension resonances). The likelihood weights every bin by <span>$1/S_n(f)$</span>, so the lines are down-weighted automatically.</p><h2 id="The-run-config"><a class="docs-heading-anchor" href="#The-run-config">The run config</a><a id="The-run-config-1"></a><a class="docs-heading-anchor-permalink" href="#The-run-config" title="Permalink"></a></h2><p>The prior covers the event comfortably: detector-frame chirp mass 20–40 <span>$M_\odot$</span>, aligned spins up to 0.9, distance uniform in volume out to 1.5 Gpc, and a ±50 ms window. The likelihood options:</p><ul><li>phase and distance marginalization, as in <a href="../01_first_analysis/">Your first analysis</a>;</li><li><code>time_reference = &quot;H1&quot;</code>: the sampled time is the arrival time at Hanford, not at the geocentre. That decouples it from the sky position;</li><li><code>time_ref_frequency = 35</code>: the sampled time is when the signal passes 35 Hz, not the coalescence time, which is an extrapolation and is strongly correlated with the masses. <code>time_ref_offset</code> recentres the window. These three settings make the posterior much rounder for the sampler. Note the consequence: the time row of the output is not <span>$t_c$</span>.</li></ul><pre><code class="language-julia hljs">config = &quot;&quot;&quot;
+[event]
+trigger_time = $trigger_time
+duration = 4.0
+post_trigger = 2.0
+psd_segment = 1024.0
+f_min = 20.0
+f_max = 512.0
+
+[[detectors]]
+name = &quot;H1&quot;
+strain_path = &#39;$h1_path&#39;
+
+[[detectors]]
+name = &quot;L1&quot;
+strain_path = &#39;$l1_path&#39;
+
+[model]
+name = &quot;IMRPhenomXAS&quot;
+
+[prior]
+mc = [20.0, 40.0]
+q = [0.25, 1.0]
+chi1 = [-0.9, 0.9]
+chi2 = [-0.9, 0.9]
+dL = [0.05, 1.5]
+t_c = [-0.05, 0.05]
+distance = &quot;volume&quot;
+masses = &quot;components&quot;
+
+[likelihood]
+marginalize_phase = true
+marginalize_distance = true
+time_reference = &quot;H1&quot;
+time_ref_frequency = 35.0
+time_ref_offset = 0.12283266110168832
+
+[sampler]
+type = &quot;nuts&quot;
+method = &quot;smc&quot;
+device = &quot;$DEVICE&quot;
+nwalkers = $NPARTICLES
+seed = 42
+init = &quot;prior&quot;
+smc_nfinal = 4
+smc_moves = &quot;rw&quot;
+smc_max_mutate = 30
+smc_online_kde = true
+smc_independence_tries = 2
+
+[output]
+dir = &#39;$outdir&#39;
+&quot;&quot;&quot;
+cfgpath = joinpath(outdir, &quot;config.toml&quot;)
+write(cfgpath, config);</code></pre><p><code>masses = &quot;components&quot;</code> makes the prior uniform in the detector-frame component masses, as in the LVK analyses, while the sampler still works in chirp mass and mass ratio.</p><h2 id="Run"><a class="docs-heading-anchor" href="#Run">Run</a><a id="Run-1"></a><a class="docs-heading-anchor-permalink" href="#Run" title="Permalink"></a></h2><pre><code class="language-julia hljs">include(joinpath(PKG, &quot;scripts&quot;, &quot;run_from_config.jl&quot;))
+isfile(joinpath(outdir, &quot;chain.jls&quot;)) || main(cfgpath);</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">Loading detector data...
+  2 detector(s): H1, L1
+Model: IMRPhenomXAS
+Likelihood options: (marginalize_phase = true, time_reference = 1, marginalize_distance = true, distance_lo = 0.05, distance_hi = 1.5, distance_power = 2, time_ref_frequency = 35.0, time_ref_offset = 0.12283266110168832, fmax_taper = 0.0, phase_ref_frequency = 0.0, waveform_start_frequency = 0.0, likelihood_precision = :fp64, device_chunk = 0)
+Prior: distance=volume masses=components lo=[20.0, 0.25, -0.9, -0.9, 0.05, -0.05, 0.0, 0.0, -1.0, -1.0, 0.0] hi=[40.0, 1.0, 0.9, 0.9, 1.5, 0.05, 6.283185307179586, 6.283185307179586, 1.0, 1.0, 3.141592653589793]
+Sampler: NUTS, nwalkers=256 nsteps=200 nwarmup=100, device=cpu
+SMC: 256 particles, device cpu, random-walk moves (likelihood only)
+SMC: online local-KDE proposal for independence moves (rebuilt every stage)
+  SMC stage 1  beta=0.0507  logZ=-452.857  draws=30  step=0.531  accept=0.22  grad_evals=0  loglik_evals=7936  unique_ancestors=210  slowest_move=0.92(row 2)  indep_accept=NaN  de_accept=NaN  move_accept=NaN  block_evals=0  elapsed=5.4s
+    UNMIXED stage: draw cap 30 reached with the slowest row (2) at 0.77 of disp_target
+    move efficiency (ESJD per s): rw acc 0.224 eff 4130.0 (1.3 s) -&gt; next tries jump 12, ind 2
+    time split (s): llk 1.3, base 0.0, other 0.0 of 1.3
+  SMC stage 2  beta=0.06404  logZ=-571.531  draws=30  step=0.152  accept=0.19  grad_evals=0  loglik_evals=30976  unique_ancestors=158  slowest_move=0.9(row 9)  indep_accept=0.144  de_accept=NaN  move_accept=NaN  block_evals=0  elapsed=9.6s
+    UNMIXED stage: draw cap 30 reached with the slowest row (9) at 0.75 of disp_target
+    move efficiency (ESJD per s): rw acc 0.192 eff 904.0 (1.4 s), ind x2 acc 0.144 eff 15900.0 (2.8 s) -&gt; next tries jump 12, ind 2
+    time split (s): llk 3.7, flow_logq 0.4, flow_fit 0.0, flow_sample 0.0, base 0.0, other 0.0 of 4.2
+  SMC stage 3  beta=0.0803  logZ=-714.254  draws=30  step=0.1  accept=0.22  grad_evals=0  loglik_evals=54016  unique_ancestors=96  slowest_move=0.3(row 8)  indep_accept=0.079  de_accept=NaN  move_accept=NaN  block_evals=0  elapsed=13.6s
+    UNMIXED stage: draw cap 30 reached with the slowest row (8) at 0.25 of disp_target
+    move efficiency (ESJD per s): rw acc 0.22 eff 162.0 (1.3 s), ind x2 acc 0.0136 eff 1620.0 (2.7 s) -&gt; next tries jump 12, ind 2
+    time split (s): llk 3.7, flow_logq 0.3, flow_fit 0.0, flow_sample 0.0, base 0.0, other 0.0 of 4.1
+  SMC stage 4  beta=0.1208  logZ=-1066.949  draws=30  step=0.117  accept=0.24  grad_evals=0  loglik_evals=77056  unique_ancestors=67  slowest_move=0.63(row 10)  indep_accept=0.058  de_accept=NaN  move_accept=NaN  block_evals=0  elapsed=17.7s
+    UNMIXED stage: draw cap 30 reached with the slowest row (10) at 0.53 of disp_target
+    move efficiency (ESJD per s): rw acc 0.239 eff 192.0 (1.3 s), ind x2 acc 0.0176 eff 1700.0 (2.8 s) -&gt; next tries jump 12, ind 2
+    time split (s): llk 3.7, flow_logq 0.3, flow_fit 0.0, flow_sample 0.0, base 0.0, other 0.0 of 4.1
+  SMC stage 5  beta=0.2083  logZ=-1826.165  draws=30  step=0.132  accept=0.24  grad_evals=0  loglik_evals=100096  unique_ancestors=54  slowest_move=0.67(row 8)  indep_accept=0.053  de_accept=NaN  move_accept=NaN  block_evals=0  elapsed=21.9s
+    UNMIXED stage: draw cap 30 reached with the slowest row (8) at 0.56 of disp_target
+    move efficiency (ESJD per s): rw acc 0.238 eff 219.0 (1.3 s), ind x2 acc 0.0383 eff 3950.0 (2.8 s) -&gt; next tries jump 12, ind 2
+    time split (s): llk 3.7, flow_logq 0.4, flow_sample 0.0, flow_fit 0.0, base 0.0, other 0.0 of 4.1
+  SMC stage 6  beta=0.372  logZ=-3244.504  draws=30  step=0.109  accept=0.23  grad_evals=0  loglik_evals=123136  unique_ancestors=45  slowest_move=0.57(row 8)  indep_accept=0.05  de_accept=NaN  move_accept=NaN  block_evals=0  elapsed=26.0s
+    UNMIXED stage: draw cap 30 reached with the slowest row (8) at 0.47 of disp_target
+    move efficiency (ESJD per s): rw acc 0.228 eff 163.0 (1.3 s), ind x2 acc 0.038 eff 3860.0 (2.8 s) -&gt; next tries jump 12, ind 2
+    time split (s): llk 3.7, flow_logq 0.4, flow_fit 0.0, flow_sample 0.0, base 0.0, other 0.0 of 4.1
+  SMC stage 7  beta=0.6254  logZ=-5439.475  draws=30  step=0.117  accept=0.24  grad_evals=0  loglik_evals=146176  unique_ancestors=37  slowest_move=0.73(row 4)  indep_accept=0.049  de_accept=NaN  move_accept=NaN  block_evals=0  elapsed=30.2s
+    UNMIXED stage: draw cap 30 reached with the slowest row (4) at 0.6 of disp_target
+    move efficiency (ESJD per s): rw acc 0.236 eff 165.0 (1.3 s), ind x2 acc 0.0426 eff 3940.0 (2.8 s) -&gt; next tries jump 12, ind 2
+    time split (s): llk 3.7, flow_logq 0.4, flow_fit 0.0, flow_sample 0.0, base 0.0, other 0.0 of 4.2
+  SMC stage 8  beta=1.0  logZ=-8682.053  draws=30  step=0.129  accept=0.24  grad_evals=0  loglik_evals=169216  unique_ancestors=32  slowest_move=0.73(row 8)  indep_accept=0.048  de_accept=NaN  move_accept=NaN  block_evals=0  elapsed=34.3s
+    UNMIXED stage: draw cap 30 reached with the slowest row (8) at 0.61 of disp_target
+    move efficiency (ESJD per s): rw acc 0.237 eff 201.0 (1.3 s), ind x2 acc 0.0425 eff 3780.0 (2.8 s) -&gt; next tries jump 12, ind 2
+    time split (s): llk 3.7, flow_logq 0.4, flow_fit 0.0, flow_sample 0.0, base 0.0, other 0.0 of 4.1
+SMC done: 8 stages, logZ = -8682.053, gradient evaluations = 0 (0.0 per particle), likelihood evaluations 261376 (1021.0 per particle), block (cached-waveform) evaluations 0, unique ancestors 32/256, independence acceptance 0.046, wall 50.7 s
+SMC CONVERGENCE: FAIL -- worst split-Rhat 3.469 &gt; 1.5; the beta = 1 stage used its draw cap (30) at 0.61 of disp_target (row 8)
+Final logp: [-8650.408485412308, -8652.938003736766, -8649.233104907631, -8652.929289252568, -8652.750811271311, -8650.395334167419, -8648.583323231856, -8656.011036538493, -8651.328859245981, -8651.108158111192, -8651.526631855837, -8652.406124214076, -8651.769934821392, -8649.855328235406, -8650.712956284397, -8654.793539121956, -8650.582503576177, -8652.465140113563, -8650.509629915397, -8652.394846994597, -8653.585381712175, -8652.681202369107, -8654.734882681418, -8650.602316613356, -8653.081089160067, -8653.074903083098, -8651.497287464725, -8651.549422688571, -8654.617178150078, -8656.736147490205, -8650.12784759304, -8652.404149949245, -8651.916178100235, -8652.881969519796, -8653.525632843623, -8652.101717918482, -8651.181692194334, -8649.949066105473, -8650.555032098897, -8649.681844597933, -8649.172361064471, -8652.204104557493, -8653.156304654598, -8652.738091710366, -8655.331863585878, -8654.897027525582, -8651.072606067923, -8653.968238945385, -8649.531770863337, -8651.668704408652, -8650.132747072072, -8652.480268586085, -8650.48760302529, -8652.691343551136, -8649.390499258849, -8654.202533289987, -8654.915761218688, -8654.293436379938, -8651.850773420045, -8655.65068887458, -8650.28695558772, -8651.00459466265, -8648.385228321784, -8651.600402756123, -8651.434258973246, -8651.523340562564, -8656.300363065824, -8649.820391794792, -8649.557249479327, -8649.79260687647, -8650.471540562421, -8651.038725975737, -8648.920854545675, -8650.829703474186, -8649.550354900466, -8652.017800374337, -8652.688562033052, -8652.671978062846, -8655.474018382993, -8653.437821202146, -8653.038397298284, -8654.65862548899, -8650.336253968308, -8651.334880923117, -8652.281323657293, -8650.836578608696, -8652.73584256571, -8648.821308525774, -8650.290330984346, -8650.999775202676, -8653.30241262076, -8649.563591757265, -8651.191680279515, -8649.24589081005, -8652.458386490252, -8651.922179231324, -8654.0130762582, -8650.527170344621, -8652.178961039095, -8650.493685709716, -8655.160226725167, -8651.046114980989, -8650.434651903524, -8652.575100901273, -8649.127367488127, -8649.01151395823, -8653.483766213834, -8652.547080193437, -8651.102231800262, -8649.586359410012, -8649.923149052644, -8651.110297961079, -8650.227664335092, -8652.810339307838, -8653.296059994029, -8651.824469823263, -8656.135551463834, -8649.712359227684, -8651.980642495966, -8653.233671082784, -8652.450072905594, -8650.871655138932, -8654.118561005123, -8650.164546413354, -8651.349088292634, -8652.013644685738, -8650.001389357507, -8650.148820394674, -8652.566665666354, -8652.426871798723, -8655.548299622642, -8652.066265318985, -8653.09918180535, -8650.044227179582, -8649.525793189676, -8650.223342469077, -8650.552598221268, -8651.375994950602, -8652.552158680382, -8653.757832131336, -8655.298788616577, -8651.387963376657, -8650.077840658203, -8651.312156455539, -8653.22316967977, -8653.195704736227, -8648.795116467185, -8649.406391423483, -8651.60014243998, -8651.346632756537, -8650.926825858065, -8649.292125452603, -8652.583383976924, -8652.454130197575, -8655.470022477735, -8652.581631186498, -8652.09726979408, -8649.18010166692, -8652.103643481165, -8652.348638403924, -8654.804302078397, -8651.299596246343, -8657.790258313416, -8657.697781858811, -8661.656562660575, -8651.723912143705, -8650.76999840076, -8649.952803341173, -8654.724502467276, -8651.13068452466, -8650.2044271169, -8648.805009617252, -8650.624233007657, -8652.261845798206, -8652.251965120897, -8650.763289664297, -8652.059126970427, -8649.88780942549, -8652.871659558885, -8654.145639937246, -8652.281217011912, -8651.859553775561, -8649.964697044223, -8652.048411159985, -8652.052580836847, -8654.163488785913, -8656.905987485294, -8654.43864477858, -8650.333331468111, -8653.724792203631, -8650.584103193072, -8656.709343440678, -8653.432342308639, -8649.332733518482, -8648.574565018485, -8651.339752359618, -8652.029714096345, -8650.197045340195, -8649.674735938983, -8654.197234044019, -8649.224296448981, -8651.713477648387, -8652.611830632388, -8649.364958968952, -8649.8230733149, -8656.299537894454, -8651.65593380489, -8651.43416492285, -8652.56433212173, -8653.30027670329, -8655.929580966998, -8652.938975500461, -8651.857554153801, -8652.765404889076, -8649.312757427208, -8650.42943532963, -8652.07869505736, -8652.671725656233, -8650.281106931181, -8652.053644548154, -8651.386596851351, -8651.518817240256, -8650.319691823952, -8654.47062952757, -8650.83515585055, -8651.378239102718, -8651.479914334219, -8650.410329461087, -8652.476352693546, -8650.775793038772, -8649.93254946872, -8649.281205616473, -8654.384004635032, -8649.180469452524, -8652.051707817318, -8650.251507909072, -8652.265604401797, -8653.163074064325, -8650.297086265016, -8653.944989998156, -8650.991910203891, -8650.630595737299, -8651.834694851756, -8652.499543843993, -8650.09559773808, -8651.718751047838, -8654.34632011995, -8650.115581546583, -8651.32300107417, -8649.485909730243, -8650.223188687605, -8657.79290830843, -8650.512360974071, -8650.275725178717, -8649.56525989491, -8651.311281661254]  (all finite? true)
+Reconstructed the marginalized parameters from their conditional posterior.
+mc             Rhat=1.3327  ESS~339.4  mean=31.18869 std=0.88919
+    walker means range: [29.25281, 33.22758]   walker stds range: [0.04114, 1.67095]
+q              Rhat=1.3215  ESS~312.2  mean=0.85705 std=0.07955
+    walker means range: [0.63054, 0.99128]   walker stds range: [0.00174, 0.16982]
+chi1           Rhat=1.5428  ESS~302.2  mean=0.11443 std=0.3523
+    walker means range: [-0.66179, 0.80397]   walker stds range: [0.0098, 0.75718]
+chi2           Rhat=1.522  ESS~302.1  mean=-0.16857 std=0.40832
+    walker means range: [-0.83706, 0.77006]   walker stds range: [0.00383, 0.78299]
+dL             Rhat=1.4307  ESS~311.7  mean=0.44506 std=0.11389
+    walker means range: [0.21334, 0.64491]   walker stds range: [0.00511, 0.19564]
+t_c            Rhat=1.3542  ESS~371.4  mean=0.02925 std=0.00188
+    walker means range: [0.02365, 0.03539]   walker stds range: [0.0001, 0.00376]
+phase          Rhat=1.0274  ESS~807.6  mean=3.21412 std=1.79183
+    walker means range: [0.5334, 5.62607]   walker stds range: [0.05094, 3.06723]
+ra             Rhat=1.4067  ESS~339.9  mean=1.94742 std=0.50569
+    walker means range: [0.91979, 2.68325]   walker stds range: [0.00765, 0.8456]
+sin_dec        Rhat=3.4686  ESS~161.6  mean=-0.91354 std=0.08757
+    walker means range: [-0.9565, -0.04445]   walker stds range: [0.0002, 0.10652]
+cos_theta_jn   Rhat=1.7678  ESS~214.4  mean=-0.655 std=0.40236
+    walker means range: [-0.98823, 0.97263]   walker stds range: [0.01098, 0.93589]
+psi            Rhat=1.1808  ESS~443.2  mean=1.50264 std=0.89498
+    walker means range: [0.09575, 2.92928]   walker stds range: [0.03013, 1.68097]
+Wrote results to /home/runner/work/GravitationalWaveBayes.jl/GravitationalWaveBayes.jl/docs/build/generated/runs/gw150914_xas</code></pre><h2 id="The-posterior"><a class="docs-heading-anchor" href="#The-posterior">The posterior</a><a id="The-posterior-1"></a><a class="docs-heading-anchor-permalink" href="#The-posterior" title="Permalink"></a></h2><pre><code class="language-julia hljs">c = deserialize(joinpath(outdir, &quot;chain.jls&quot;))
+X = reshape(c.chain, size(c.chain, 1), :)
+row(n) = X[findfirst(==(n), c.names), :]
+mc, q = row(&quot;mc&quot;), row(&quot;q&quot;)
+M = mc ./ (q ./ (1 .+ q) .^ 2) .^ (3 / 5)
+m1, m2 = M ./ (1 .+ q), M .* q ./ (1 .+ q)
+ours = (; mc, q, m1, m2, chi_eff=(row(&quot;chi1&quot;) .* m1 .+ row(&quot;chi2&quot;) .* m2) ./ M, dL=1000 .* row(&quot;dL&quot;),
+        cos_theta_jn=row(&quot;cos_theta_jn&quot;))
+labels = Dict(:mc =&gt; &quot;𝓜 [M⊙]&quot;, :q =&gt; &quot;q&quot;, :m1 =&gt; &quot;m₁ [M⊙]&quot;, :m2 =&gt; &quot;m₂ [M⊙]&quot;, :chi_eff =&gt; &quot;χ_eff&quot;,
+              :dL =&gt; &quot;d_L [Mpc]&quot;, :cos_theta_jn =&gt; &quot;cos θ_JN&quot;)
+pairplot(PairPlots.Series((; ours.m1, ours.m2, ours.chi_eff, ours.dL, ours.cos_theta_jn);
+                          label=&quot;IMRPhenomXAS, $NPARTICLES particles&quot;); labels)</code></pre><img src="6d478e5a.png" alt="Example block output" width="1174" height="945"/><p>Medians and 90% intervals. All masses are in the detector frame; <a href="../06_source_frame_cosmology/">Source frame and cosmology</a> converts them.</p><pre><code class="language-julia hljs">for k in keys(ours)
+    x = ours[k]
+    @printf(&quot;%-13s %9.3f  [%9.3f, %9.3f]\n&quot;, k, median(x), quantile(x, 0.05), quantile(x, 0.95))
+end</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">mc               31.160  [   29.800,    32.697]
+q                 0.865  [    0.717,     0.971]
+m1               38.564  [   35.796,    42.684]
+m2               33.297  [   29.776,    36.018]
+chi_eff          -0.014  [   -0.117,     0.094]
+dL              454.101  [  244.934,   612.996]
+cos_theta_jn     -0.784  [   -0.982,     0.267]</code></pre><p>The inclination posterior prefers face-off (<span>$\cos\theta_{JN} \approx -1$</span>), with a small secondary lobe near face-on. Two detectors of nearly the same orientation cannot tell the two apart well, and each lobe has its own correlation with the distance.</p><h2 id="Evidence-for-a-signal"><a class="docs-heading-anchor" href="#Evidence-for-a-signal">Evidence for a signal</a><a id="Evidence-for-a-signal-1"></a><a class="docs-heading-anchor-permalink" href="#Evidence-for-a-signal" title="Permalink"></a></h2><p><code>smc_summary.txt</code> gives the log-evidence <code>logZ</code> of the signal model. The noise-only hypothesis has no parameters, so its log-evidence is just <span>$-\frac12\langle d, d\rangle$</span>. Their difference is the log Bayes factor for a signal:</p><pre><code class="language-julia hljs">logZ = parse(Float64, split(first(filter(startswith(&quot;logZ =&quot;), readlines(joinpath(outdir, &quot;smc_summary.txt&quot;)))), &quot;=&quot;)[2])
+lnZ_noise = -sum(2 * (d.freqs[2] - d.freqs[1]) * sum(abs2.(d.strain) ./ d.psd) for d in data)
+@printf(&quot;logZ(signal) = %.1f, logZ(noise) = %.1f, ln BF = %.1f\n&quot;, logZ, lnZ_noise, logZ - lnZ_noise)</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">logZ(signal) = -8682.1, logZ(noise) = -8929.8, ln BF = 247.7</code></pre><p>A log Bayes factor in the hundreds: overwhelming evidence. (Its size is set by the SNR, roughly SNR²/2 minus an Occam penalty for the prior volume.)</p><h2 id="Comparison-with-GWTC-2.1"><a class="docs-heading-anchor" href="#Comparison-with-GWTC-2.1">Comparison with GWTC-2.1</a><a id="Comparison-with-GWTC-2.1-1"></a><a class="docs-heading-anchor-permalink" href="#Comparison-with-GWTC-2.1" title="Permalink"></a></h2><p>The LVK publishes its posterior samples. <code>fetch_posterior_samples</code> downloads the preferred GWTC-2.1 release (cached after the first time). That file uses the cosmological distance prior (uniform in comoving volume and source-frame time), whereas our run used <span>$p(d_L)\propto d_L^2$</span>. To compare like with like, reweight our samples to the cosmological prior with <a href="../../api/tools/#GravitationalWaveBayes.Cosmology.reweight_to_source_frame-Tuple{Random.AbstractRNG, AbstractVector{&lt;:Real}}"><code>reweight_to_source_frame</code></a>. This is exactly how the release&#39;s <code>_cosmo</code> samples are made from its <code>_nocosmo</code> ones. The release analysed precessing models (IMRPhenomXPHM, SEOBNRv4PHM), so expect close but not identical spins and inclination.</p><pre><code class="language-julia hljs">if COMPARE_LVK
+    release = fetch_posterior_samples(&quot;GW150914&quot;)
+    lvk = load_posterior_samples(release, &quot;C01:IMRPhenomXPHM&quot;)
+    keep = reweight_to_source_frame(Xoshiro(1), ours.dL)
+    ours_cosmo = map(x -&gt; x[keep], ours)
+    theirs = (; mc=lvk[&quot;chirp_mass&quot;], q=lvk[&quot;mass_ratio&quot;], chi_eff=lvk[&quot;chi_eff&quot;], dL=lvk[&quot;luminosity_distance&quot;])
+    cols = (:mc, :q, :chi_eff, :dL)
+    fig = pairplot(PairPlots.Series(NamedTuple{cols}(map(k -&gt; ours_cosmo[k], cols)); label=&quot;this run (reweighted)&quot;),
+                   PairPlots.Series(theirs; label=&quot;GWTC-2.1 IMRPhenomXPHM&quot;); labels)
+    display(fig)
+    for k in cols
+        a, b = ours_cosmo[k], theirs[k]
+        @printf(&quot;%-8s ours %8.3f [%8.3f, %8.3f]   GWTC-2.1 %8.3f [%8.3f, %8.3f]\n&quot;, k, median(a), quantile(a, 0.05),
+                quantile(a, 0.95), median(b), quantile(b, 0.05), quantile(b, 0.95))
+    end
+end</code></pre><p>The documentation build skips this comparison to avoid the download; run the notebook <code>05_gw150914.ipynb</code> to see it.</p><h2 id="Next-steps"><a class="docs-heading-anchor" href="#Next-steps">Next steps</a><a id="Next-steps-1"></a><a class="docs-heading-anchor-permalink" href="#Next-steps" title="Permalink"></a></h2><ul><li><a href="../03_working_with_results/">Working with results</a>: diagnostics, seeds and comparisons for this run.</li><li><a href="../06_source_frame_cosmology/">Source frame and cosmology</a>: the source-frame masses and redshift of GW150914.</li><li><a href="../07_gpu_production/">Production runs on a GPU</a>: IMRPhenomXPHM and SEOBNRv5PHM with the LVK&#39;s PSDs, priors and calibration model.</li></ul><hr/><p><em>This page was generated using <a href="https://github.com/fredrikekre/Literate.jl">Literate.jl</a>.</em></p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../04_injection_studies/">« Injection studies and P-P tests</a><a class="docs-footer-nextpage" href="../06_source_frame_cosmology/">Source frame and cosmology »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Monday 28 December 2026 23:30">Monday 28 December 2026</span>. Using Julia version 1.13.6.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
