@@ -2,7 +2,7 @@ using Test, Random, Serialization, Statistics, LinearAlgebra
 using GravitationalWaveBayes
 using GravitationalWaveBayes: smc_sample, NUTSConfig, NUTSBounds
 const _SNC = GravitationalWaveBayes.NUTSCore
-const smc_convergence = _SNC.smc_convergence
+using GravitationalWaveBayes.NUTSCore: smc_convergence
 
 # `smc_sample`'s `control`: a run saved at any draw of a tempering stage or of the recorded phase, and continued by another process from
 # the serialized state alone, gives exactly the uninterrupted run; `:finish` ends the recorded phase with what it has.
