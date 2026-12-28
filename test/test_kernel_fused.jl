@@ -16,8 +16,17 @@ _ref_phase(model, freqs, mc, eta, chi1, chi2, t0, M_sec, phase) = model isa IMRP
     Phi(model, freqs, mc, eta, chi1, chi2; t0=-_phi_t0(model, t0, M_sec), phiRef=phase) :
     .-Phi(model, freqs, mc, eta, chi1, chi2; t0=_phi_t0(model, t0, M_sec), phiRef=phase)
 
+# (t_c, phase) are LAL's for IMRPhenomD / IMRPhenomXAS: map them to the kernels' frame at f_ref = freqs[1]
+# (`KernelFused._pd_lal_frame` / `_xas_lal_frame`; validated against LAL separately) before building the reference.
+function _lal_to_kernel(model, freqs, m1, m2, chi1, chi2, t_c, phase)
+    model isa IMRPhenomXAS && return GravitationalWaveBayes.KernelFused._xas_lal_sampled(model, m1, m2, chi1, chi2, t_c, phase, freqs[1])
+    model isa IMRPhenomD && return GravitationalWaveBayes.KernelFused._pd_lal_sampled(model, m1, m2, chi1, chi2, t_c, phase, freqs[1])
+    return t_c, phase
+end
+
 function _manual_h_det(model, freqs, physical::AbstractVector, detector, gps_time)
     m1, m2, chi1, chi2, dL, t_c, phase, ra, dec, theta_jn, psi = physical
+    t_c, phase = _lal_to_kernel(model, freqs, m1, m2, chi1, chi2, t_c, phase)
     mu = (m1 * m2) / (m1 + m2)
     mc = (mu / (m1 + m2))^(3 / 5) * (m1 + m2)
     eta = (m1 * m2) / (m1 + m2)^2
@@ -154,7 +163,10 @@ end
         mu = (m1 * m2) / (m1 + m2)
         mc = (mu / (m1 + m2))^(3 / 5) * (m1 + m2)
         eta = (m1 * m2) / (m1 + m2)^2
-        h = Ampl(IMRPhenomD(), freqs, mc, eta, chi1, chi2, dL) .* exp.(-im .* Phi(IMRPhenomD(), freqs, mc, eta, chi1, chi2))   # PhenomD enters conjugated
+        # t_c = phase = 0 are LAL's: in the kernels' frame t = Delta, phase' (`_pd_lal_frame`); PhenomD enters conjugated
+        tk, pk = GravitationalWaveBayes.KernelFused._pd_lal_sampled(IMRPhenomD(), m1, m2, chi1, chi2, 0.0, 0.0, freqs[1])
+        h = Ampl(IMRPhenomD(), freqs, mc, eta, chi1, chi2, dL) .*
+            exp.(-im .* (Phi(IMRPhenomD(), freqs, mc, eta, chi1, chi2) .+ 2pi .* freqs .* tk .- pk))
         Fplus, Fcross = GravitationalWaveData.compute_antenna_response(data.detector, 1.0, -0.3, 0.6, data.gps_time)
         h_det = (Fplus - im * Fcross) .* h
         df = freqs[2] - freqs[1]
@@ -172,6 +184,7 @@ end
     # KernelFused.jl's module docstring doesn't apply here).
     function _manual_h_det_multi(model, freqs, physical::AbstractVector, detector, gps_time)
         m1, m2, chi1, chi2, dL, t_c, phase, ra, dec, theta_jn, psi = physical
+        t_c, phase = _lal_to_kernel(model, freqs, m1, m2, chi1, chi2, t_c, phase)
         mu = (m1 * m2) / (m1 + m2)
         mc = (mu / (m1 + m2))^(3 / 5) * (m1 + m2)
         eta = (m1 * m2) / (m1 + m2)^2

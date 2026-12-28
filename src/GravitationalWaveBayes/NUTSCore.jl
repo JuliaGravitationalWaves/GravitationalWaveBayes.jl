@@ -1,6 +1,6 @@
 module NUTSCore
 
-export smc_sample, pt_position_swaps!, pt_adapt_ladder, pt_gaussian_barrier, pt_recommended_ntemps, nuts_sample!, NUTSConfig, DualAveraging, NUTSBounds, PTLadderState, pt_swap!, DenseMetric
+export smc_sample, smc_convergence, pt_position_swaps!, pt_adapt_ladder, pt_gaussian_barrier, pt_recommended_ntemps, nuts_sample!, NUTSConfig, DualAveraging, NUTSBounds, PTLadderState, pt_swap!, DenseMetric
 
 using Random
 using LinearAlgebra: I, dot, cholesky, Symmetric, UpperTriangular, LowerTriangular, Diagonal, eigen, isposdef, mul!
@@ -96,10 +96,14 @@ struct NUTSBounds{T}
     lo::Vector{T}
     hi::Vector{T}
     periodic::BitVector
+    # Spherical walls: each `(i, j, k, R)` confines the 3-vector of rows (i, j, k) to |x| <= R and
+    # reflects the trajectory off the sphere |x| = R (billiard, see `_billiard_drift!`). Empty: box walls only.
+    balls::Vector{Tuple{Int,Int,Int,T}}
 end
 
 function NUTSBounds(lo::AbstractVector{T}, hi::AbstractVector{T};
-                     periodic::AbstractVector{Bool}=falses(length(lo))) where {T}
+                     periodic::AbstractVector{Bool}=falses(length(lo)),
+                     balls=Tuple{Int,Int,Int,T}[]) where {T}
     length(lo) == length(hi) == length(periodic) ||
         throw(ArgumentError("lo, hi, periodic must all have the same length"))
     all(lo .<= hi) || throw(ArgumentError("NUTSBounds requires lo[i] <= hi[i] for every i"))
@@ -114,7 +118,12 @@ function NUTSBounds(lo::AbstractVector{T}, hi::AbstractVector{T};
     # changing safety check rather than left for `_wrap_component` to discover via NaN propagation.
     all(i -> !periodic[i] || lo[i] < hi[i], eachindex(lo)) ||
         throw(ArgumentError("NUTSBounds requires lo[i] < hi[i] (strict) for periodic rows"))
-    return NUTSBounds{T}(Vector{T}(lo), Vector{T}(hi), BitVector(periodic))
+    bl = Tuple{Int,Int,Int,T}[(Int(b[1]), Int(b[2]), Int(b[3]), T(b[4])) for b in balls]
+    for (i, j, k, R) in bl
+        (all(r -> 1 <= r <= length(lo) && !periodic[r], (i, j, k)) && allunique((i, j, k)) && R > 0) ||
+            throw(ArgumentError("NUTSBounds: a ball needs three distinct non-periodic rows and a radius > 0, got $((i, j, k, R))"))
+    end
+    return NUTSBounds{T}(Vector{T}(lo), Vector{T}(hi), BitVector(periodic), bl)
 end
 
 """
@@ -806,10 +815,11 @@ function _apply_bounds!(theta::AbstractVector{T}, r::AbstractVector{T}, b::NUTSB
 end
 
 # Position drift + boundary handling for one walker's leapfrog half-step, as `nuts_draw!` needs it.
-# Unit / diagonal metric: the original two-step "drift, then fold back" -- exactly reversible there
-# because a fold of coordinate i commutes with the drift of coordinate i and touches no other.
+# Unit / diagonal metric without spherical walls: the original two-step "drift, then fold back" -- exactly reversible
+# there because a fold of coordinate i commutes with the drift of coordinate i and touches no other.
 _drift_and_bound!(theta, r, eff_step, im, ::Nothing) = _drift!(theta, r, eff_step, im)
 function _drift_and_bound!(theta, r, eff_step, im, b::NUTSBounds)
+    isempty(b.balls) || return _billiard_drift!(theta, r, eff_step, im, b)
     _drift!(theta, r, eff_step, im)
     _apply_bounds!(theta, r, b)
     return nothing
@@ -824,15 +834,62 @@ _drift_and_bound!(theta, r, eff_step, dm::DenseMetric, ::Nothing) = _drift!(thet
 # r -> r - 2 (v_i/Minv_ii) e_i (v_i -> -v_i; other velocity components change through Minv's
 # off-diagonals), and continue the REMAINING part of the step with the new velocity. Periodic rows
 # just drift and wrap at the end (no wall; wrapping commutes with the drift).
-function _drift_and_bound!(theta::AbstractVector{T}, r::AbstractVector{T}, eff_step::T, dm::DenseMetric{T},
-                           b::NUTSBounds{T}) where {T}
+#
+# Spherical walls (`NUTSBounds.balls`; any metric): the same billiard with a curved wall. The wall
+# g(theta) = |theta_B|^2 - R^2 = 0 (B = the ball's three rows) has the position-space normal (a covector) n = theta_B
+# at the hit point, extended by zeros. The specular reflection in the metric's geometry is
+#     r -> r - 2 (n.v / n' Minv n) n,    v = Minv r,
+# which for n = e_i is exactly the box rule above. It (a) flips the normal velocity, n.v' = -n.v; (b) conserves
+# K = r' Minv r / 2 (with c = n.v / n'Minv n: K' = K - 2c n.v + 2c^2 n'Minv n = K); (c) is a linear involution (a
+# Householder reflection in the Minv inner product) with determinant -1. In whitened coordinates u = L^-1 theta,
+# p = L' r (Minv = L L') the drift is free flight du/dt = p with unit kinetic energy, the wall's normal is L' n, and
+# the map is the ordinary Euclidean specular reflection of p about it: the drift sub-step is therefore the EXACT flow,
+# over time eps, of the hard-wall billiard Hamiltonian K in the domain (box ∩ balls). A billiard flow is
+# time-reversible and preserves phase-space volume (Liouville for billiards; grazing and corner hits are measure
+# zero), so kick ∘ billiard ∘ kick stays a symmetric, volume-preserving, reversible leapfrog step -- what NUTS needs --
+# and no reflection changes H. The hit time solves |theta_B + s d|^2 = R^2 (d = eps v_B): the root at which the line
+# leaves the ball, in cancellation-free form. The only inexactness is at rounding level: a hit point that rounding put
+# outside is scaled back inside by <= 4 ulp (the prior's support |y| <= R is closed).
+_drift_and_bound!(theta::AbstractVector{T}, r::AbstractVector{T}, eff_step::T, dm::DenseMetric{T}, b::NUTSBounds{T}) where {T} =
+    _billiard_drift!(theta, r, eff_step, dm, b)
+
+@inline _velocity!(v, ::Nothing, r) = (v .= r; v)
+@inline _velocity!(v, im::AbstractVector, r) = (v .= im .* r; v)
+@inline _velocity!(v, dm::DenseMetric, r) = mul!(v, dm.Minv, r)
+@inline _minv_ij(::Nothing, i, j, ::Type{T}) where {T} = i == j ? one(T) : zero(T)
+@inline _minv_ij(im::AbstractVector, i, j, ::Type{T}) where {T} = i == j ? T(im[i]) : zero(T)
+@inline _minv_ij(dm::DenseMetric, i, j, ::Type{T}) where {T} = dm.Minv[i, j]
+
+# Fraction s >= 0 of the step d (3-vector) at which x + s d leaves the ball |.| <= R, or Inf if it does not for s > 0.
+@inline function _ball_exit(x1::T, x2::T, x3::T, d1::T, d2::T, d3::T, R::T) where {T}
+    a = d1 * d1 + d2 * d2 + d3 * d3
+    a > 0 || return T(Inf)
+    bh = x1 * d1 + x2 * d2 + x3 * d3                  # b / 2
+    c = x1 * x1 + x2 * x2 + x3 * x3 - R * R
+    disc = bh * bh - a * c
+    if disc < 0                                        # (only reachable from outside, by rounding)
+        return c > 0 && bh >= 0 ? zero(T) : T(Inf)
+    end
+    sq = sqrt(disc)
+    if bh > 0
+        c >= 0 && return zero(T)                       # on / outside the wall, moving out: reflect now
+        return -c / (bh + sq)                          # the larger root, cancellation-free
+    else
+        return (sq - bh) / a
+    end
+end
+
+function _billiard_drift!(theta::AbstractVector{T}, r::AbstractVector{T}, eff_step::T, im, b::NUTSBounds{T}) where {T}
     n = length(theta)
     v = Vector{T}(undef, n)
     rem = one(T)
-    for _ in 1:(16 * n)                        # each pass consumes one wall hit; guard against pathologies
-        mul!(v, dm.Minv, r)
+    nb = length(b.balls)
+    last_ball = 0                                      # ball just reflected off: its s = 0 root is that hit itself
+    for _ in 1:(16 * (n + nb))                         # each pass consumes one wall hit; guard against pathologies
+        _velocity!(v, im, r)
         s_hit = rem
         i_hit = 0
+        k_hit = 0
         @inbounds for i in 1:n
             (b.periodic[i] || !(isfinite(b.lo[i]) && isfinite(b.hi[i]))) && continue
             dx = rem * eff_step * v[i]
@@ -849,13 +906,42 @@ function _drift_and_bound!(theta::AbstractVector{T}, r::AbstractVector{T}, eff_s
                 i_hit = i
             end
         end
-        if i_hit == 0
+        @inbounds for k in 1:nb
+            (i, j, l, R) = b.balls[k]
+            s = _ball_exit(theta[i], theta[j], theta[l], eff_step * v[i], eff_step * v[j], eff_step * v[l], R)
+            (k == last_ball && s == 0) && continue
+            if s < s_hit
+                s_hit = s
+                i_hit = 0
+                k_hit = k
+            end
+        end
+        last_ball = 0
+        if i_hit == 0 && k_hit == 0
             theta .+= (rem * eff_step) .* v
             break
         end
         theta .+= (s_hit * eff_step) .* v
-        theta[i_hit] = v[i_hit] * eff_step > 0 ? b.hi[i_hit] : b.lo[i_hit]    # exactly on the wall
-        r[i_hit] -= 2 * v[i_hit] / dm.Minv[i_hit, i_hit]
+        if i_hit != 0
+            theta[i_hit] = v[i_hit] * eff_step > 0 ? b.hi[i_hit] : b.lo[i_hit]    # exactly on the wall
+            r[i_hit] -= 2 * v[i_hit] / _minv_ij(im, i_hit, i_hit, T)
+        else
+            (i, j, l, R) = b.balls[k_hit]
+            nrm2 = theta[i]^2 + theta[j]^2 + theta[l]^2
+            if nrm2 > R^2                                # rounding put the hit point outside: back inside the sphere
+                f = R / sqrt(nrm2) * (one(T) - 4 * eps(T))
+                theta[i] *= f; theta[j] *= f; theta[l] *= f
+            end
+            rows = (i, j, l)
+            nv = theta[i] * v[i] + theta[j] * v[j] + theta[l] * v[l]
+            nmn = zero(T)
+            for p in rows, q in rows
+                nmn += theta[p] * theta[q] * _minv_ij(im, p, q, T)
+            end
+            c = 2 * nv / nmn
+            r[i] -= c * theta[i]; r[j] -= c * theta[j]; r[l] -= c * theta[l]
+            last_ball = k_hit
+        end
         rem -= s_hit
     end
     @inbounds for i in 1:n
@@ -863,6 +949,26 @@ function _drift_and_bound!(theta::AbstractVector{T}, r::AbstractVector{T}, eff_s
     end
     return nothing
 end
+
+# Frozen rows (SMC `prior_rows`): the dense metric restricted to the rows NOT in `frozen`. Minv keeps
+# Minv[S, S] and is zero on every frozen row and column, so the drift never moves a frozen row, K and the U-turn
+# criterion ignore the frozen momenta, and no wall on a frozen row is ever hit; L = [chol(Minv[S, S]) 0; 0 I] only
+# draws the momenta (the frozen ones are drawn and never used). NUTS on this metric is exactly NUTS on the
+# conditional target of the free rows given the frozen ones (the frozen rows are refreshed by another kernel).
+function frozen_metric(dm::DenseMetric{T}, frozen) where {T}
+    isempty(frozen) && return dm
+    n = size(dm.Minv, 1)
+    S = [i for i in 1:n if !(i in frozen)]
+    Minv = zeros(T, n, n)
+    Minv[S, S] .= dm.Minv[S, S]
+    L = Matrix{T}(I, n, n)
+    L[S, S] .= cholesky(Symmetric(Minv[S, S])).L
+    return DenseMetric{T}(Minv, L)
+end
+# Unit / diagonal metrics: no frozen rows -> unchanged (the default path of `smc_sample`
+# with `dense = false`); frozen rows need the dense form above.
+frozen_metric(m, frozen) = isempty(frozen) ? m :
+    throw(ArgumentError("prior_rows needs a dense NUTS metric (smc dense = true), got $(typeof(m))"))
 
 # ---------------------------------------------------------------------------------------------
 # Single NUTS draw: builds one trajectory (iterative doubling) for the WHOLE batch of walkers at

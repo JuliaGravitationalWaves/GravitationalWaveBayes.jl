@@ -175,3 +175,46 @@ end
         @test isapprox(g4[r, w], (lp_[w] - lm_[w]) / (2h); rtol=1e-4, atol=1e-3)
     end
 end
+
+@testset "value-only reference density, remembered between the base density and llk" begin
+    rng = Random.Xoshiro(17)
+    pr = GWPrior{Float64}(; bounds=Dict("mc" => (15.0, 27.0), "q" => (0.3, 1.0)), distance=:volume, masses=:components)
+    rows = [1, 2, 8, 9]
+    centers = vcat(20 .+ randn(rng, 1, 30), min.(0.95, 0.8 .+ 0.1 .* randn(rng, 1, 30)), mod.(0.1 .* randn(rng, 1, 30), 2pi), -0.5 .+ 0.2 .* randn(rng, 1, 30))
+    bw = [1.5, 0.08, 0.3, 0.15]
+    kde = KDEPriorMixture(pr, rows, centers, (bw * bw') .* I(4); alpha=0.2, rng=rng, nmc=2000)
+    gau = GaussianPriorMixture(pr, [1, 2, 3, 4, 6], [20.0, 0.75, 0.2, 0.0, 0.0], [1.0, 0.1, 0.3, 0.3, 0.01] .^ 2 .* I(5); alpha=0.2, rng=rng)
+    x = sample_prior(rng, pr, 64); x[2, 5] = 1.2; x[1, 9] = 3.0                    # two outside the support
+    for ref in (kde, gau)
+        l = zeros(64); reference_logpdf_and_grad!(l, zeros(size(x)), ref, x)
+        v = zeros(64); reference_logpdf!(v, ref, x)
+        @test v == l && v[5] == v[9] == -Inf                                       # bitwise
+    end
+
+    ncol = Ref(0)
+    vg = (l, g, X) -> (ncol[] += size(X, 2); reference_logpdf_and_grad!(l, g, kde, X))
+    for nt in ((; logq_and_grad! = vg, logprior_and_grad! = vg), (; logq! = (l, X) -> (ncol[] += size(X, 2); reference_logpdf!(l, kde, X)), logprior_and_grad! = vg))
+        dens = GravitationalWaveBayes.NUTSCore._reference_values(nt, Float64)
+        direct(X) = reference_logpdf!(zeros(size(X, 2)), kde, X)
+        ev(X) = (ncol[] = 0; l = dens.logq!(fill(NaN, size(X, 2)), X); (l == direct(X), ncol[]))
+        X = copy(x)
+        @test ev(X) == (true, 64)
+        @test ev(X) == (true, 0)                                                   # the second evaluation of a proposal
+        X[:, [5, 9]] .= X[:, [1, 2]]                                               # the moves' replacement of unsupported columns
+        @test ev(X) == (true, 2)
+        X[8, 3] = mod(X[8, 3] + 0.1, 2pi)                                          # one row of one column, in place
+        @test ev(X) == (true, 1)
+        @test ev(X[:, 1:10]) == (true, 10)                                         # another width
+        @test ev(X) == (true, 64)
+        l = dens.logq!(zeros(64), X); l .= 0.0                                     # the caller's buffer is not the memory
+        @test ev(X) == (true, 0)
+        @test dens.logprior!(zeros(64), X) == direct(X)
+    end
+
+    # the device version (here on the CPU backend)
+    dq! = kde_logpdf_device(kde, GravitationalWaveBayes.GPU.to_device)
+    for X in (x, x[:, 1:7])
+        l = reference_logpdf!(zeros(size(X, 2)), kde, X); v = dq!(zeros(size(X, 2)), X)
+        @test isfinite.(v) == isfinite.(l) && all(abs.(v .- l)[isfinite.(l)] .< 1e-11)
+    end
+end

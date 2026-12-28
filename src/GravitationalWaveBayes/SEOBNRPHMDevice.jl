@@ -10,8 +10,8 @@
 #   (5) batched in-place FFT along the samples (AbstractFFTs plan: FFTW on the CPU, CUFFT on CUDA);
 #   (6) walker: per detector the sums of `_xprec_det_sums(::SEOBNRv5PHM, ...)` from the FFT bins and
 #       `_marg_combine`, as `_xprec_ll_given_physical`.
-# N is a power of two with dt <= 1 / (f_max + 0.3 / M_min) (`GravitationalWaveforms._seobv5phm_nfft`, the CPU model's rule at the
-# batch's lightest mass): the signal (|f| <~ 0.25/M, the ringdown of the (5,5) mode) then aliases only beyond the
+# N is the smallest 2^a 3^b 5^c 7^d with dt <= 1 / (f_max + 0.3 / M_min) at the batch's lightest mass (`_phm_nfft`; the CPU model's
+# `GravitationalWaveforms._seobv5phm_nfft` rounds up to a power of two): the signal (|f| <~ 0.25/M, the ringdown of the (5,5) mode) then aliases only beyond the
 # data band, so the device and CPU values agree to the aliasing level (pass the CPU's `nfft` to compare exactly). Walkers whose waveform does not fit in 1/df or
 # fails get `_SEOBV5F2_DEADZONE_LOGLIKELIHOOD`.
 # ------------------------------------------------------------------------------------------------
@@ -26,8 +26,40 @@ const _PHM_DM0 = (x1 = 0.0, h = 0.0, npn = 0, oe = 0.0, n = 0, npa = 0, pa_succe
 # phiref, dt (M), M (s), K = M GMsun/c^2/dL M_s; `TP`: t_peak (s), ok, t*(f_ref) (s, `_phm_tref_body!`)
 const _PHM_NP = 14
 
-# The FFT length for the frequency grid `freqs` (spacing df) and the lightest total mass `mtot_min` (Msun).
-_phm_nfft(freqs, mtot_min) = GravitationalWaveforms._seobv5phm_nfft(freqs[2] - freqs[1], maximum(freqs), mtot_min * GMsun_over_c3)
+# The FFT length for the frequency grid `freqs` (spacing df) and the lightest total mass `mtot_min` (Msun): the smallest
+# 2^a 3^b 5^c 7^d with N df >= f_max + 0.3 / M_min (the alias-free rule of `GravitationalWaveforms._seobv5phm_nfft`, which
+# rounds up to a power of two instead: up to 2x more samples, a 32 s GW190814 population needs 144737 -> 147000
+# instead of 262144). Values change only at the aliasing level (the sample spacing is 1 / (N df)).
+# `GRAVITATIONALWAVEBAYES_PHM_NFFT_PRIMES` = the largest prime factor allowed (2, 3, 5 or 7); default 2 = the power of two:
+# on a V100 (CUDA.jl 5 / CUFFT) a 4096-walker GW190814 run hit CUFFT_INTERNAL_ERROR at plan creation for N = 212625 =
+# 3^5 5^3 7 even in batches of 1024 (the 171500 = 2^2 5^3 7^3 A/B at stage 6 had worked), so 7-smooth stays opt-in.
+_phm_nfft_primes() = GPU.tuning(:PHM_NFFT_PRIMES, 2)
+function _phm_fastlen(n::Integer, pmax::Integer = _phm_nfft_primes())
+    best = typemax(Int)
+    p7 = 1
+    while p7 < 2n
+        p5 = p7
+        while p5 < 2n
+            p3 = p5
+            while p3 < 2n
+                m = p3
+                while m < n; m <<= 1; end
+                best = min(best, m)
+                pmax < 3 && break
+                p3 *= 3
+            end
+            pmax < 5 && break
+            p5 *= 5
+        end
+        pmax < 7 && break
+        p7 *= 7
+    end
+    return best
+end
+function _phm_nfft(freqs, mtot_min)
+    df = freqs[2] - freqs[1]
+    return _phm_fastlen(ceil(Int, (maximum(freqs) + 0.3 / (mtot_min * GMsun_over_c3)) / df - 1e-9))
+end
 
 struct _PHMWork{BK,A2,A3,A4,VD,VR,VP,VQ,V1,X,PL}
     backend::BK
@@ -77,11 +109,22 @@ function _PHMWork(backend, nw::Int, N::Int)
         z(_PHM_ND, 6, 4, nw), z(_PHM_NPN, nw), REC, RPRE, QREC, z(nw), X, plan)
 end
 const _PHM_WORK = Ref{Any}(nothing)
+const _PHM_SHRINK = Ref(0)          # calls in a row that wanted a smaller FFT length than the buffers have
+const _PHM_SHRINK_CALLS = 8
+const _PHM_SHRINK_MAX = Ref(0)      # the largest FFT length those calls wanted
 function _phm_work(backend, nw::Int, N::Int)
     w = _PHM_WORK[]
-    # never shrink N: reuse a larger FFT length (values change only at the aliasing level, as between
-    # batches anyway); reallocate only when N grows -- each reallocation is a memory peak
-    (w isa _PHMWork && typeof(w.backend) == typeof(backend) && w.nw == nw && w.N >= N) && return w
+    # reuse a larger FFT length (values change only at the aliasing level, as between batches anyway); reallocate
+    # when N grows, and shrink once `_PHM_SHRINK_CALLS` calls in a row wanted a smaller one (the prior's lightest
+    # masses had fixed N for the whole run, ~1.8x the population's need on a 32 s segment) -- each reallocation is a memory peak
+    if w isa _PHMWork && typeof(w.backend) == typeof(backend) && w.nw == nw && w.N >= N
+        w.N == N && (_PHM_SHRINK[] = 0; _PHM_SHRINK_MAX[] = 0; return w)
+        _PHM_SHRINK[] += 1
+        _PHM_SHRINK_MAX[] = max(_PHM_SHRINK_MAX[], N)
+        _PHM_SHRINK[] < _PHM_SHRINK_CALLS && return w
+        N = _PHM_SHRINK_MAX[]                 # the largest length those calls wanted
+    end
+    _PHM_SHRINK[] = 0; _PHM_SHRINK_MAX[] = 0
     # a full collection before reallocating: the previous buffers (several GB at 1024 walkers) must go back to the device
     # pool first -- with only a minor GC both generations coexisted and a 16 GB V100 ran out when N grew
     _PHM_WORK[] = nothing
@@ -106,11 +149,11 @@ end
     dth = view(MD, :, :, 4, w))
 
 # (1) physical rows (m1, m2, chi1z, chi2z, dL, t_c, phase, ra, dec, incl, psi, chi1x, chi1y, chi2x, chi2y) -> inputs;
-# waveform from 0.9 f_ref, phase and frame at f_ref (as `_xprec_state(::SEOBNRv5PHM, ...)`), `hphc`'s conventions.
+# waveform from fstart (`phm_start_frequency`), phase and frame at f_ref (as `_xprec_state(::SEOBNRv5PHM, ...)`), `hphc`'s conventions.
 # The 14 model inputs from walker w's 15 physical rows (a pure function: its reverse gives the rows' cotangents).
 # `fphi` > fref (`PEConfig.phase_ref_frequency`): phase, spins and frame at fphi instead (M omega capped at 0.06, inside
 # most inspirals of the prior; a walker whose dynamics end below it is shifted at its last node, `_phm_phase_shift!`).
-@inline function _phm_prep_vals(m1, m2, chi1z, chi2z, dL, phase, incl, c1x, c1y, c2x, c2y, fref, dt_s, fphi)
+@inline function _phm_prep_vals(m1, m2, chi1z, chi2z, dL, phase, incl, c1x, c1y, c2x, c2y, fref, dt_s, fphi, fstart)
     c1 = (c1x, c1y, chi1z); c2 = (c2x, c2y, chi2z)
     if m1 < m2
         m1, m2, c1, c2 = m2, m1, c2, c1
@@ -119,16 +162,16 @@ end
     M = m1 + m2
     Ms = M * GMsun_over_c3
     om_ref = ifelse(fphi > fref, min(pi * fphi * Ms, 0.06), pi * fref * Ms)
-    # start (as `_seobv5phm_build`): 0.9 f_ref, at most at r = 10.5 M, never above omega_ref (then no shift)
-    om_s = pi * 0.9 * fref * Ms
+    # start (as `_seobv5phm_build`): fstart, at most at r = 10.5 M, never above omega_ref (then no shift)
+    om_s = pi * fstart * Ms
     om_s = ifelse(om_s^(-2 / 3) < 10.5, 10.5^(-1.5), om_s)
     return (m1 / M, c1[1], c1[2], c1[3], c2[1], c2[2], c2[3], om_ref, min(om_s, om_ref), incl, pi / 2 - phase, dt_s / Ms, Ms,
         M * GMsun_over_c2_Gpc / dL * Ms)
 end
 @inline _phm_prep_args(params, w) = @inbounds (params[1, w], params[2, w], params[3, w], params[4, w], params[5, w],
     params[7, w], params[10, w], params[12, w], params[13, w], params[14, w], params[15, w])
-@inline function _phm_prep_body!(w, P, params, fref, dt_s, fphi)
-    v = _phm_prep_vals(_phm_prep_args(params, w)..., fref, dt_s, fphi)
+@inline function _phm_prep_body!(w, P, params, fref, dt_s, fphi, fstart)
+    v = _phm_prep_vals(_phm_prep_args(params, w)..., fref, dt_s, fphi, fstart)
     @inbounds for k in 1:_PHM_NP
         P[k, w] = v[k]
     end
@@ -157,7 +200,7 @@ end
 # state kept in PAS for the reverse), the PA nodes' t, phi integrals and rates, the plunge (walker).
 # Arrays: ZC (9 x NPN) the PN carry steps' start states; PAS (NPA x (pr, pphi, om) x order 0..8); PAD (NPA x 10) the
 # slopes of each order's spline (1:8), then of dt/dr and dphi/dr (9, 10); PAY (NPA x 2) dt/dr, dphi/dr.
-@inline function _phm_dstart_body!(w, P, Z, DZ, ZC, BUF, DM)
+@inline function _phm_dstart_body!(w, P, Z, DZ, ZC, BUF, DM, TP)
     @inbounds begin
         m1 = P[1, w]
         c1 = SVector(P[2, w], P[3, w], P[4, w]); c2 = SVector(P[5, w], P[6, w], P[7, w])
@@ -166,6 +209,19 @@ end
         dm = (x1 = x1, h = h, npn = n, oe = oe, n = 0, npa = 0, pa_success = false, r_final = 0.0, r0 = 0.0, pphi0 = 0.0,
             pr0 = 0.0, stop = 0)
         b = _phm_base(P, Z, DZ, dm, w)
+        # the PN spin evolution diverged (|chi| > 1 at omega_start, e.g. spins referenced at M omega_ref ~ 0.32
+        # for a ~1040 Msun, q ~ 0.06 walker): the walker is dead (TP[2] = -1 keeps `_phm_bpost_body!`'s ok flag at 0, so
+        # logL = the dead-zone value) and runs on with zero spins, whose PN table is finite, so no kernel throws (a device
+        # throw aborts the whole batch and costs a bisection). Ordinary walkers are unchanged.
+        TP[2, w] = 0.0
+        if !GravitationalWaveforms._seobv5phm_spins_ok(GravitationalWaveforms._seobv5phm_spins(b, P[9, w]))
+            TP[2, w] = -1.0
+            z3 = SVector(0.0, 0.0, 0.0)
+            x1, h, n, oe = GravitationalWaveforms._seobv5phm_pn_fill!(view(Z, :, :, w), view(DZ, :, :, w), m1, 1 - m1, z3, z3,
+                P[8, w], P[9, w], _PHM_NPN, 3.0; ZC = view(ZC, :, :, w))
+            dm = merge(dm, (x1 = x1, h = h, npn = n, oe = oe))
+            b = _phm_base(P, Z, DZ, dm, w)
+        end
         for c in 1:11, i in 1:_PHM_ND
             BUF[i, c, w] = 0.0
         end
@@ -314,7 +370,7 @@ end
         REC[w] = GravitationalWaveforms._seobv5phm_rec(S)
         t_end = S.t_a + GravitationalWaveforms._EOBIMR_NTAU * S.mr[1].tau
         TP[1, w] = S.t_peak * P[13, w]
-        TP[2, w] = ifelse(isfinite(S.t_peak) & isfinite(t_end) & (t_end <= (N - 1) * P[12, w]), 1.0, 0.0)
+        TP[2, w] = ifelse(isfinite(S.t_peak) & isfinite(t_end) & (t_end <= (N - 1) * P[12, w]) & (TP[2, w] >= 0), 1.0, 0.0)
     end
     return nothing
 end
@@ -478,6 +534,109 @@ function phm_calmarg(C::AbstractMatrix{<:Complex}, data, nw::Int; backend)
         al(Float64, nc, nw), al(Float64, nc, nw), al(Float64, nc, nw), al(Float64, nc, nw), al(Float64, nc, nw),
         al(ComplexF64, nc, nw), al(Float64, nw), dd, nc, nb, nw)
 end
+# Value-only variant (`phm_calmarg(...; precision = :fp64v | :mixed | :tf32emu)`, the RW / flow /
+# reweighting value calls of `seobnr_phm_loglik`): HH = A V and ZR = Re (C U) = [Re C  Im C] [Re U; -Im U] as two real
+# GEMMs in TG (no complex GEMM, no per-curve moments), the per-walker log-mean-exp in TC with -dd/2 added in Float64.
+struct _PHMCalMargV{MA,M3,TC,PV}
+    A::MA; Q::MA                # nc x J, nc x 2J (TG; zero-padded to the blocks)
+    V::M3; R::M3                # J x nw, 2J x nw (TG) in nblk bin blocks (`_bstore!`)
+    HH::M3; ZR::M3              # nc x nw x nblk (TG; `_blocked_mul!`)
+    dd::Float64
+    nc::Int; nb::Int; nw::Int
+    pv::PV
+end
+function phm_calmarg(C::AbstractMatrix{<:Complex}, data, nw::Int, precision::Symbol; backend)
+    precision === :fp64 && return phm_calmarg(C, data, nw; backend)
+    precision in (:fp64v, :mixed, :tf32emu) || throw(ArgumentError("precision must be :fp64, :fp64v, :mixed or :tf32emu"))
+    full = phm_calmarg(C, data, 1; backend = KernelAbstractions.CPU())     # (dd and the checks)
+    TG = precision === :fp64v ? Float64 : Float32
+    pv = Val(precision)
+    nc = size(C, 1); J = size(C, 2); nb = full.nb
+    al(dims...) = KernelAbstractions.allocate(backend, TG, dims...)
+    z(dims...) = KernelAbstractions.zeros(backend, TG, dims...)
+    up(M) = (d = al(size(M)...); copyto!(d, M); d)
+    nbk = _gemm_blocks(TG)
+    Cc = ComplexF64.(C)
+    A = up(_bpad(_prec_round.(Ref(pv), abs2.(Cc)), nbk))
+    Q = up(_bpad(_prec_round.(Ref(pv), hcat(real.(Cc), imag.(Cc))), nbk))
+    V = z(cld(J, nbk), nw, nbk)
+    return _PHMCalMargV{typeof(A),typeof(V),TG,typeof(pv)}(A, Q, V, z(cld(2J, nbk), nw, nbk), al(nc, nw, nbk),
+                                                           al(nc, nw, nbk), full.dd, nc, nb, nw, pv)
+end
+@inline function _phm_det_vu2!(V, R, w, o, J, X, N, dtM, Kd, tpk, Fplus, Fcross, tsec::T, freqs, strain, psd, df, pv) where {T}
+    @inbounds for i in eachindex(freqs)
+        h = _phm_h_bin(X, w, N, dtM, Kd, tpk, Fplus, Fcross, tsec, freqs[i], df)
+        wgt = _safe_div(one(T), psd[i])
+        z = conj(strain[i]) * h * wgt
+        _bstore!(V, o + i, w, _prec_round(pv, abs2(h) * wgt))
+        _bstore!(R, o + i, w, _prec_round(pv, real(z)))
+        _bstore!(R, J + o + i, w, _prec_round(pv, -imag(z)))
+    end
+    return nothing
+end
+@inline function _phm_vu2_body!(w, V, R, params, P, TP, X, N, df, freqs_tuple, strain_tuple, psd_tuple, det_tuple, gmst_val, lik_arr, tref::Int, geo::Bool, nb::Int, pv)
+    @inbounds begin
+        T = Float64
+        lik = _lik_from_array(lik_arr)
+        t_r, ra, dec, psi = params[6, w], params[8, w], params[9, w], params[11, w]
+        dt_ref = ifelse(geo & (tref > 0), time_delay_from_geocenter_gmst(det_tuple[max(tref, 1)], ra, dec, gmst_val), zero(T))
+        t_c = t_r - ifelse(lik.fref > 0, TP[3, w] + lik.toff, zero(T))
+        J = length(freqs_tuple) * nb
+        for d in 1:length(freqs_tuple)
+            dt_geo = ifelse(geo, time_delay_from_geocenter_gmst(det_tuple[d], ra, dec, gmst_val) - dt_ref, zero(T))
+            Fplus, Fcross = antenna_response_gmst(det_tuple[d], ra, dec, psi, gmst_val)
+            _phm_det_vu2!(V, R, w, (d - 1) * nb, J, X, N, P[12, w], P[14, w], TP[1, w], Fplus, Fcross, t_c + dt_geo,
+                freqs_tuple[d], strain_tuple[d], psd_tuple[d], df, pv)
+        end
+    end
+    return nothing
+end
+# Bin-parallel variant of `_phm_vu2_body!`: one thread per (bin, walker), bins the fast index, so the reads of
+# X[k + 1, w] and the writes of V / R are coalesced (the walker-serial kernel has nw threads, each walking all bins of its
+# own column: uncoalesced, ~27% of a 32 s GW190814 value call). The same arithmetic per bin: V, R are bitwise the same.
+# (a) per walker and detector: F+, Fx and the detector's arrival time into G (3, D, nw)
+@inline function _phm_geo_body!(w, G, params, TP, det_tuple, gmst_val, lik_arr, tref::Int, geo::Bool)
+    @inbounds begin
+        T = Float64
+        lik = _lik_from_array(lik_arr)
+        t_r, ra, dec, psi = params[6, w], params[8, w], params[9, w], params[11, w]
+        dt_ref = ifelse(geo & (tref > 0), time_delay_from_geocenter_gmst(det_tuple[max(tref, 1)], ra, dec, gmst_val), zero(T))
+        t_c = t_r - ifelse(lik.fref > 0, TP[3, w] + lik.toff, zero(T))
+        for d in 1:length(det_tuple)
+            dt_geo = ifelse(geo, time_delay_from_geocenter_gmst(det_tuple[d], ra, dec, gmst_val) - dt_ref, zero(T))
+            Fplus, Fcross = antenna_response_gmst(det_tuple[d], ra, dec, psi, gmst_val)
+            G[1, d, w] = Fplus; G[2, d, w] = Fcross; G[3, d, w] = t_c + dt_geo
+        end
+    end
+    return nothing
+end
+# (b) bin i of detector d (rows o + i), walker w
+@inline function _phm_vu2_bin_body!(i, w, V, R, G, d::Int, o::Int, J::Int, P, TP, X, N, df, freqs, strain, psd, pv)
+    @inbounds begin
+        T = Float64
+        i <= length(freqs) || return nothing
+        h = _phm_h_bin(X, w, N, P[12, w], P[14, w], TP[1, w], G[1, d, w], G[2, d, w], G[3, d, w], freqs[i], df)
+        wgt = _safe_div(one(T), psd[i])
+        z = conj(strain[i]) * h * wgt
+        _bstore!(V, o + i, w, _prec_round(pv, abs2(h) * wgt))
+        _bstore!(R, o + i, w, _prec_round(pv, real(z)))
+        _bstore!(R, J + o + i, w, _prec_round(pv, -imag(z)))
+    end
+    return nothing
+end
+# `GRAVITATIONALWAVEBAYES_PHM_VU_BINPAR=0` restores the walker-serial kernel (A/B)
+_phm_vu_binpar() = GPU.tuning(:PHM_VU_BINPAR, 1) == 1
+@inline function _phm_cmv_body!(w, ll, HH, ZR, params, TP, dd, df4, nc::Int, lik_arr, ::Val{TC}) where {TC}
+    @inbounds begin
+        lik = _lik_from_array(lik_arr)
+        m, s = _curve_lse(HH, ZR, w, nc, TC(df4), TC(params[5, w]), lik)
+        lse = Float64(m) + log(Float64(s))
+        ok = (TP[2, w] > 0) & isfinite(lse)
+        ll[w] = ifelse(ok, -dd / 2 + lse - log(Float64(nc)), _SEOBV5F2_DEADZONE_LOGLIKELIHOOD)
+    end
+    return nothing
+end
+
 @inline function _phm_det_vu!(V, U, w, o, X, N, dtM, Kd, tpk, Fplus, Fcross, tsec::T, freqs, strain, psd, df) where {T}
     @inbounds for i in eachindex(freqs)
         h = _phm_h_bin(X, w, N, dtM, Kd, tpk, Fplus, Fcross, tsec, freqs[i], df)
@@ -537,10 +696,10 @@ end
     return nothing
 end
 
-# Workgroup size of the walker-serial kernels (one thread per walker). 32 measured fastest at 256, 1024 and 4096
-# walkers (V100, scripts/bench_phm_wg.jl): smaller groups idle warp lanes and do not shorten the per-thread chain.
+# Workgroup size of the walker-serial kernels (one thread per walker). 16 measured fastest on real data, GW250114, 1024 walkers
+# (V100, scripts/bench_phm_stages.jl): 748 us per walker against 763-782 at 32 and 792 at 64; 749 at 8.
 # `GRAVITATIONALWAVEBAYES_PHM_WG` overrides it (`GPU.tuning`).
-_phm_wg(_) = GPU.tuning(:PHM_WG, 32)
+_phm_wg(_) = GPU.tuning(:PHM_WG, 16)
 @kernel function _phm_walker_k!(body, args)
     w = @index(Global, Linear)
     body(w, args...)
@@ -555,7 +714,7 @@ function _phm_dynamics!(W, backend, nw; stamp! = _ -> nothing)
     gpu = !(backend isa KernelAbstractions.CPU)
     wg = gpu ? _phm_wg(nw) : 1
     nwg = gpu ? (64, 1) : (_PHM_NPA, 1)
-    _phm_walker_k!(backend)(_phm_dstart_body!, (W.P, W.Z, W.DZ, W.ZC, W.BUF, W.DM); ndrange = nw, workgroupsize = wg)
+    _phm_walker_k!(backend)(_phm_dstart_body!, (W.P, W.Z, W.DZ, W.ZC, W.BUF, W.DM, W.TP); ndrange = nw, workgroupsize = wg)
     stamp!(:dyn_start)
     _phm_sample_k!(backend)(_phm_padiab_body!, (W.P, W.Z, W.DZ, W.BUF, W.DM, W.PAS); ndrange = (_PHM_NPA, nw),
         workgroupsize = nwg)
@@ -582,8 +741,23 @@ function _phm_waveforms!(params, cfg::PEConfig, freqs, nfft::Int, backend, stamp
     W = _phm_work(backend, nw, N)
     N = W.N                                  # (possibly larger: `_phm_work` never shrinks)
     gpu = !(backend isa KernelAbstractions.CPU)
+    _phm_build!(W, params, cfg, N, freqs, backend, stamp!)
+    _phm_sample_k!(backend)(_phm_sample_body!, (W.P, W.Z, W.DZ, W.BUF, W.SCR, W.DM, W.MD, W.GT, W.REC, W.TP, W.X);
+        ndrange = (N, nw), workgroupsize = gpu ? (64, 1) : (1024, 1))
+    stamp!(:samples)
+    W.plan * W.X
+    stamp!(:fft)
+    return W, N
+end
+# Stages (1)-(3) + the reference time (5') into the work buffers `W`, FFT length N.
+function _phm_build!(W, params, cfg::PEConfig, N::Int, freqs, backend, stamp! = _ -> nothing)
+    nw = size(params, 2)
+    fh = Array(freqs[1:2])
+    df = fh[2] - fh[1]
+    gpu = !(backend isa KernelAbstractions.CPU)
     wg = gpu ? _phm_wg(nw) : 1
-    _phm_walker_k!(backend)(_phm_prep_body!, (W.P, params, fh[1], 1 / (N * df), Float64(cfg.phase_ref_frequency));
+    _phm_walker_k!(backend)(_phm_prep_body!, (W.P, params, fh[1], 1 / (N * df), Float64(cfg.phase_ref_frequency),
+        phm_start_frequency(cfg, fh[1]));
         ndrange = nw, workgroupsize = wg)
     _phm_dynamics!(W, backend, nw; stamp! = stamp!)
     stamp!(:dynamics)
@@ -598,12 +772,7 @@ function _phm_waveforms!(params, cfg::PEConfig, freqs, nfft::Int, backend, stamp
     _phm_walker_k!(backend)(_phm_tref_body!, (W.TP, W.BUF, W.DM, W.P, Float64(cfg.time_ref_frequency)); ndrange = nw,
         workgroupsize = wg)
     stamp!(:build)
-    _phm_sample_k!(backend)(_phm_sample_body!, (W.P, W.Z, W.DZ, W.BUF, W.SCR, W.DM, W.MD, W.GT, W.REC, W.TP, W.X);
-        ndrange = (N, nw), workgroupsize = gpu ? (64, 1) : (1024, 1))
-    stamp!(:samples)
-    W.plan * W.X
-    stamp!(:fft)
-    return W, N
+    return nothing
 end
 
 """
@@ -642,7 +811,10 @@ end
 SEOBNRv5PHM log-likelihood of the walkers `params` (15 physical rows, as `batched_log_likelihood_kernel!`) for the
 detectors `data` (a `LikelihoodData` or a vector of them; one shared frequency grid) on `backend`, through the
 stages of this file. `nfft` (0: `_phm_nfft` at the batch's lightest total mass) sets the FFT length. `timers`: a
-`Dict{Symbol,Float64}` that receives the stage times (synchronizing after each stage).
+`Dict{Symbol,Float64}` that receives the stage times (synchronizing after each stage): `:dyn_start` (prep + dynamics
+start), `:dyn_pa` (post-adiabatic), `:dynamics` (plunge ODE), `:build` (mode build: attachment, ringdown, t_ref),
+`:samples` (mode interpolation + twisting up into the time-domain polarizations), `:fft`, then `:sums` (bin sums), or
+with calibration marginalization `:cm_vu` (first pass V, U), `:cm_gemm` (curve GEMMs), `:sums` (log-mean-exp).
 """
 function seobnr_phm_device_loglikelihood!(ll, params, cfg::PEConfig, data; backend = KernelAbstractions.CPU(),
         nfft::Int = 0, timers = nothing, cal = nothing)
@@ -672,10 +844,37 @@ function seobnr_phm_device_loglikelihood!(ll, params, cfg::PEConfig, data; backe
         _phm_walker_k!(backend)(_phm_vu_body!, (cal.V, cal.U, params, W.P, W.TP, W.X, N, df, freqs_tuple, strain_tuple,
             psd_tuple, det_tuple, gmst_val, la, cfg.time_reference, geo, cal.nb);
             ndrange = nw, workgroupsize = wg)
+        stamp!(:cm_vu)
         LinearAlgebra.mul!(cal.HH, cal.A, cal.V)
         LinearAlgebra.mul!(cal.ZZ, cal.B, cal.U)
+        stamp!(:cm_gemm)
         _phm_walker_k!(backend)(_phm_cm_body!, (ll, cal.G1, cal.G2, cal.GDL, cal.LK, cal.EU, cal.EU2, cal.ED, cal.HH, cal.ZZ,
             params, W.TP, cal.dd, 4 * df, cal.nc, la); ndrange = nw, workgroupsize = wg)
+    elseif cal isa _PHMCalMargV
+        cal.nw == nw || throw(ArgumentError("calibration-marginalization buffers for $(cal.nw) walkers, batch has $nw"))
+        cfg.marginalize_phase && throw(ArgumentError("calibration marginalization: phase marginalization not supported"))
+        la = _lik_array(cfg, backend)
+        if gpu && _phm_vu_binpar()
+            ndet = length(freqs_tuple)
+            G = KernelAbstractions.allocate(backend, Float64, 3, ndet, nw)
+            _phm_walker_k!(backend)(_phm_geo_body!, (G, params, W.TP, det_tuple, gmst_val, la, cfg.time_reference, geo);
+                ndrange = nw, workgroupsize = wg)
+            J = ndet * cal.nb
+            for d in 1:ndet
+                _phm_sample_k!(backend)(_phm_vu2_bin_body!, (cal.V, cal.R, G, d, (d - 1) * cal.nb, J, W.P, W.TP, W.X, N, df,
+                    freqs_tuple[d], strain_tuple[d], psd_tuple[d], cal.pv); ndrange = (cal.nb, nw), workgroupsize = (128, 1))
+            end
+        else
+            _phm_walker_k!(backend)(_phm_vu2_body!, (cal.V, cal.R, params, W.P, W.TP, W.X, N, df, freqs_tuple, strain_tuple,
+                psd_tuple, det_tuple, gmst_val, la, cfg.time_reference, geo, cal.nb, cal.pv);
+                ndrange = nw, workgroupsize = wg)
+        end
+        stamp!(:cm_vu)
+        _blocked_mul!(cal.HH, cal.A, cal.V)
+        _blocked_mul!(cal.ZR, cal.Q, cal.R)
+        stamp!(:cm_gemm)
+        _phm_walker_k!(backend)(_phm_cmv_body!, (ll, cal.HH, cal.ZR, params, W.TP, cal.dd, 4 * df, cal.nc, la,
+            Val(eltype(cal.A))); ndrange = nw, workgroupsize = wg)
     else
         _phm_walker_k!(backend)(_phm_sums_body!, (ll, params, W.P, W.TP, W.X, N, df, freqs_tuple, strain_tuple, psd_tuple,
             det_tuple, gmst_val, _lik_array(cfg, backend), cfg.time_reference, geo, cal);

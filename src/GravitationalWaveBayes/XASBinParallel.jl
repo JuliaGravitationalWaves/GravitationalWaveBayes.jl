@@ -120,7 +120,23 @@ function _xasbp_geometry(dets, cfg::PEConfig)
                sum(d.psd[i] == 0 ? 0.0 : abs2(d.strain[i]) / d.psd[i] for i in eachindex(d.freqs)) for d in dets)
     return (dets=Tuple(geometry(d.detector) for d in dets),
             gmst=gmst(dets[1].gps_time), geo=geo, tref=geo ? cfg.time_reference : 0,
-            df=Tuple(Float64(d.freqs[2] - d.freqs[1]) for d in dets), dd=dd)
+            df=Tuple(Float64(d.freqs[2] - d.freqs[1]) for d in dets), dd=dd, fref0=Float64(dets[1].freqs[1]))
+end
+
+# LAL's time / phase convention (`KernelFused._xas_lal_frame`) on this path: the dense kernels' template
+# e^{-i phiRef} e^{-2 pi i tsec f} H0 with phiRef = C - 2 phase splits into the intrinsic constant C, folded into H0's
+# phase coefficients here (H0 -> H0 e^{-i C}: every phase segment's additive constant lowered by C eta -- inspiral
+# `phi5` (times phiN x^{-5/3} x^{5/3}), intermediate `alpha0`, merger-ringdown `beta0`), and e^{+2 i phase} in
+# `_xasbp_pre`; tsec = t_c + Delta. So K and tau carry C and Delta, and the coefficient Jacobians / VJPs differentiate
+# them with everything else. Returns (pc', t_c - the f_ref time shift).
+@inline function _xasbp_lal_pc_tc(pc, eta, chi1, chi2, t_c, g, lik)
+    tk, C = KernelFused._xas_lal_frame(pc, eta, chi1, chi2, t_c, zero(t_c), g.fref0, lik)
+    s = C * pc.eta
+    p = pc.phi_ins; b = pc.phi_int; c = pc.phi_mrd
+    pc2 = merge(pc, (phi_ins = merge(p, (phi5 = p.phi5 - s / p.phiN,)),
+                     phi_int = merge(b, (alpha0 = b.alpha0 - s,)),
+                     phi_mrd = merge(c, (beta0 = c.beta0 - s,))))
+    return pc2, tk - KernelFused._xas_time_shift(pc, lik)
 end
 
 # (a)/(e): flat coefficients and per-detector times from the SAMPLED parameters.
@@ -129,7 +145,7 @@ end
     mcc, eta = KernelFused._chirp_mass_eta(m1, m2)
     pc = KernelFused._xas_phi_coeffs(model, mcc, eta, chi1, chi2)
     ac = KernelFused._xas_ampl_coeffs(model, mcc, eta, chi1, chi2, dL)
-    tc = t_c - KernelFused._xas_time_shift(pc, lik)
+    pc, tc = _xasbp_lal_pc_tc(pc, eta, chi1, chi2, t_c, g, lik)
     dt_ref = ifelse(g.geo & (g.tref > 0), time_delay_from_geocenter_gmst(g.dets[max(g.tref, 1)], ra, dec, g.gmst), zero(tc))
     tau = ntuple(d -> tc + ifelse(g.geo, time_delay_from_geocenter_gmst(g.dets[d], ra, dec, g.gmst) - dt_ref, zero(tc)),
                  Val(length(g.dets)))
@@ -167,7 +183,7 @@ end
     T = typeof(dL)
     pfac = T(0.5) * (1 + cos(th) * cos(th))
     cfac = cos(th)
-    ep = Complex(cos(phase), -sin(phase))
+    ep = Complex(cos(2 * phase), sin(2 * phase))   # LAL's orbital phase: e^{+2 i phase} (C is in H0, `_xasbp_lal_pc_tc`)
     ll_plain = zero(T); hh = zero(T); zr = zero(T); zi = zero(T)
     for d in 1:D
         Fp, Fc = antenna_response_gmst(g.dets[d], ra, dec, psi, g.gmst)
@@ -710,7 +726,7 @@ end
     m1, m2, dec, _ = _eobimr_physical(mc, q, sdec, cth)
     mcc, eta = KernelFused._chirp_mass_eta(m1, m2)
     pc = KernelFused._xas_phi_coeffs(model, mcc, eta, chi1, chi2)
-    tc = t_c - KernelFused._xas_time_shift(pc, lik)
+    pc, tc = _xasbp_lal_pc_tc(pc, eta, chi1, chi2, t_c, g, lik)
     dt_ref = ifelse(g.geo & (g.tref > 0), time_delay_from_geocenter_gmst(g.dets[max(g.tref, 1)], ra, dec, g.gmst), zero(tc))
     tau = ntuple(d -> tc + ifelse(g.geo, time_delay_from_geocenter_gmst(g.dets[d], ra, dec, g.gmst) - dt_ref, zero(tc)),
                  Val(length(g.dets)))

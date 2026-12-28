@@ -56,10 +56,15 @@ The keyword fields select likelihood variants (all default to the plain likeliho
   on the mode-sum device path (XHM: its phase reference frequency `f_ref`; SEOBNRv5HM: the modes rotated by the (2,2)
   orbital phase at that frequency); the sampled phase is then the phase there. The waveform's
   reference frequency -- where the reference phase, the spin components and the inclination frame are defined
-  (pyseobnr's `f_ref`) -- separately from its start (0.9 x the lowest data frequency). A phase defined at a
+  (pyseobnr's `f_ref`) -- separately from its start (`waveform_start_frequency`). A phase defined at a
   low frequency is coupled to the masses and spins by the whole inspiral phase up to the sensitive band (many
   wraps across a population: the dominant thin direction of the posterior); defined near the band it is not.
   Capped at M omega = 0.06 (below the end of any inspiral in the prior).
+- `waveform_start_frequency` (Hz, default `0` = 0.9 x the data's lowest frequency): SEOBNRv5PHM only. The (2,2)
+  frequency at which the time-domain waveform starts (its higher modes enter the band at m/2 x that). LVK practice
+  (GWTC-2.1 LALInference SEOBNRv4PHM, bilby `pn_amplitude_order = 1`) is `f_low * 2/(1+2)`, so the (3,3) mode is in
+  band from `f_low`. Never above the reference frequency (the start is then the reference). The whole waveform must fit
+  in the segment (`1/df`); a walker whose waveform does not gets the dead-zone log-likelihood.
 """
 struct PEConfig{T}
     ntime::Int
@@ -76,22 +81,42 @@ struct PEConfig{T}
     time_ref_offset::T
     fmax_taper::T
     phase_ref_frequency::T
+    waveform_start_frequency::T
     function PEConfig{T}(ntime::Integer, nwalkers::Integer, step_size, nsteps::Integer;
                          marginalize_phase::Bool=false, time_reference::Integer=0,
                          marginalize_distance::Bool=false, distance_lo=0.05, distance_hi=4.0,
                          distance_power::Integer=0, time_ref_frequency=0.0, time_ref_offset=0.0,
-                         fmax_taper=0.0, phase_ref_frequency=0.0) where {T}
+                         fmax_taper=0.0, phase_ref_frequency=0.0, waveform_start_frequency=0.0) where {T}
         fmax_taper >= 0 || throw(ArgumentError("fmax_taper must be >= 0"))
         time_reference >= 0 || throw(ArgumentError("time_reference must be >= 0, got $time_reference"))
         0 < distance_lo < distance_hi || throw(ArgumentError("need 0 < distance_lo < distance_hi"))
         distance_power >= 0 || throw(ArgumentError("distance_power must be >= 0"))
         phase_ref_frequency >= 0 || throw(ArgumentError("phase_ref_frequency must be >= 0"))
+        waveform_start_frequency >= 0 || throw(ArgumentError("waveform_start_frequency must be >= 0"))
         return new{T}(ntime, nwalkers, T(step_size), nsteps,
                       marginalize_phase, Int(time_reference), marginalize_distance, T(distance_lo),
                       T(distance_hi), Int(distance_power), T(time_ref_frequency), T(time_ref_offset), T(fmax_taper),
-                      T(phase_ref_frequency))
+                      T(phase_ref_frequency), T(waveform_start_frequency))
     end
 end
+
+"""
+    phm_start_frequency(cfg, f_low) -> Float64
+
+SEOBNRv5PHM waveform start frequency (Hz) for data whose lowest frequency is `f_low`: `cfg.waveform_start_frequency`,
+or 0.9 `f_low` when that is 0.
+"""
+phm_start_frequency(cfg::PEConfig, f_low) =
+    cfg.waveform_start_frequency > 0 ? Float64(cfg.waveform_start_frequency) : 0.9 * Float64(f_low)
+
+"""
+    phm_device_only(cfg) -> Bool
+
+Whether `cfg` sets a SEOBNRv5PHM option that only the device likelihood stages implement (also run on the CPU backend):
+`time_ref_frequency`, `phase_ref_frequency` or `waveform_start_frequency`.
+"""
+phm_device_only(cfg::PEConfig) =
+    cfg.time_ref_frequency > 0 || cfg.phase_ref_frequency > 0 || cfg.waveform_start_frequency > 0
 
 """
     with_likelihood_options(cfg; likelihood options...)
@@ -104,10 +129,11 @@ with_likelihood_options(cfg::PEConfig{T}; marginalize_phase::Bool=cfg.marginaliz
                         distance_lo=cfg.distance_lo, distance_hi=cfg.distance_hi,
                         distance_power::Integer=cfg.distance_power,
                         time_ref_frequency=cfg.time_ref_frequency, time_ref_offset=cfg.time_ref_offset,
-                        fmax_taper=cfg.fmax_taper, phase_ref_frequency=cfg.phase_ref_frequency) where {T} =
+                        fmax_taper=cfg.fmax_taper, phase_ref_frequency=cfg.phase_ref_frequency,
+                        waveform_start_frequency=cfg.waveform_start_frequency) where {T} =
     PEConfig{T}(cfg.ntime, cfg.nwalkers, cfg.step_size, cfg.nsteps; marginalize_phase, time_reference,
                 marginalize_distance, distance_lo, distance_hi, distance_power, time_ref_frequency, time_ref_offset,
-                fmax_taper, phase_ref_frequency)
+                fmax_taper, phase_ref_frequency, waveform_start_frequency)
 
 """
     PEState{T,A,V}

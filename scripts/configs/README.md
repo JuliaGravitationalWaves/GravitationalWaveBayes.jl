@@ -29,6 +29,10 @@ override that detector's own value (e.g. a different `f_max` for one interferome
 `psd_file`: a two-column (frequency, PSD) text file, e.g. a PE-release PSD, used instead of the
 off-source estimate (`DataIO.read_psd_file`).
 
+Instead of `strain_path`, `fd_data_file` names already-conditioned frequency-domain data: four comma-separated columns per analysis bin -- frequency, real and imaginary strain (`dt * rfft`, phase
+referenced to `trigger_time`), one-sided PSD -- on a uniform grid. The `[event]` conditioning keys then do not apply
+(only `trigger_time`, which must be the reference time the strain phase uses).
+
 ### `[model]`
 `name`: one of `IMRPhenomD`, `IMRPhenomXAS`, `IMRPhenomXP`, `IMRPhenomXHM`, `IMRPhenomXPHM`,
 `SEOBNRv5HM`, `SEOBNRv5PHM`, `SEOBNRv5AlignedSpinF2`, `SEOBNRv5IMRAlignedSpinF2`,
@@ -135,10 +139,28 @@ configs set:
 | `smc_nfinal` | recorded draws per particle at beta = 1 |
 | `smc_moves`, `smc_nuts_beta` | `"nuts"` (default) or `"rw"`: random-walk (likelihood-only) mutations; with `smc_nuts_beta`, a hybrid that switches to NUTS from that beta on |
 | `smc_max_mutate` | cap on mutation draws per stage |
+| `smc_phase_shear` | Hz (default `0` = off): the sampler moves phase' = phase - pi f t (row 7 against the time row 6); same posterior, outputs hold the physical phase |
+| `smc_phase_shear_mc` | rad per solar mass (default `0` = off): phase' also loses k (mc - mc0), mc0 the middle of the prior's `mc` window. For SEOBNRv5PHM, whose time-domain phase at f_ref winds around the chirp mass: k ~ (5/3) pi f_ref t*/mc, t* the (2,2)'s time from f_ref to the peak (GW190412: 14). Stage dumps are in phase' |
+| `smc_phase_shear_lnq` | rad (default `0` = off): phase' also loses b ln q |
+| `smc_phase_shear_fit` | default `false`: after every stage the shear (f, k, b) is refitted to the population and adopted when the held-out phase coherence reaches `smc_phase_shear_fit_min_r` (`0.15`) and improves by `smc_phase_shear_fit_gain` (`0.05`); `smc_phase_shear_fit_width` (`24`) is the search half-width in rad per sd. A change of coordinates between stages, not of the target |
+| `smc_phase_sky` | a detector of the run, e.g. `"H1"` (default unset = off): row 7 is sampled as v = phase' - s arg R / 2, R the detector's (2,2) response to sky, polarization and inclination, s = `smc_sky_phase` (required, `-1` in our convention), so that a step in those at fixed v keeps the (2,2) phase at the detector. Jacobian 1, same posterior; outputs hold the physical phase. Random-walk moves only; not with `smc_reference` or `smc_extrinsic_sweeps` |
 | `smc_online_kde`, `smc_online_flow`, `smc_flow_*` | independence proposals from a KDE / normalizing flow fitted to the current particles |
 | `smc_reference = "<run dir>"` | anneal from a density fitted to a previous run's chain (multi-fidelity) instead of the prior |
 | `smc_final_ess` | go straight to beta = 1 once the incremental weights' ESS fraction there reaches this |
 | `smc_final_max_treedepth` | NUTS tree-depth cap of the recorded beta = 1 phase |
+| `smc_posthoc_logz` | `true`: after SMC, a path-independent log Z (`posthoc_logz`: importance sampling + bridge sampling with a defensive Gaussian mixture fitted to the final beta = 1 population, split into disjoint fit / bridge halves) with the run's own likelihood and prior; written to `posthoc_logz.toml` and next to the SMC `logZ` in `smc_summary.txt`. Default `false` |
+| `smc_posthoc_K`, `smc_posthoc_n` | its mixture components (default `20`, capped so each full-covariance component has enough points) and proposal draws (default `100 * nwalkers`; cost about `smc_posthoc_n / nwalkers + 1` likelihood-closure calls) |
+| `smc_da` | `true` (RW moves): delayed acceptance (Christen & Fox 2005) for the mode-jump and flow / online-proposal independence tries of the RW stages and the RW recorded phase: each try is screened with a cheap surrogate likelihood and only stage-1 survivors pay the full one; the stage-2 ratio keeps the posterior exact for any surrogate. Default `false` |
+| `smc_da_cheap` | the surrogate: `"curves"` (default; the run's calibration-marginalized closure with the first `smc_da_ncurves` response curves), `"nocal"` (the same model without calibration), `"full"` (the run's own likelihood: a plumbing check). `"curves"` / `"nocal"`: IMRPhenomXPHM / SEOBNRv5PHM device closures |
+| `smc_da_ncurves` | response curves of the `"curves"` surrogate (default `50`) |
+| `smc_da_widths` | e.g. `[256, 1024]`: extra value-only full closures that narrow, for the survivor calls (the narrowest that fits, padded; the `nwalkers`-wide closure above). Default `[]` (survivors padded to `nwalkers`: fewer full calls, no saving per call) |
+| `smc_da_batch` | survivors parked before a full call (default `1` = one survivor call per try round) |
+| `smc_da_rw` | `true`: also screen the RW step and the `rw_moves` (sky ring, inclination flip) with the surrogate (their survivors are ~25-50% of the particles: add a width near `nwalkers / 2` to `smc_da_widths`). Default `false` |
+| `smc_mode_jump_adapt` | `[tmin, target]`: jump tries per draw adapted between stages (exact): enough tries for `target` tail-label changes per particle and draw beyond those the independence moves make, within `[tmin, smc_mode_jump_tries]` |
+| `smc_final_ess_target`, `smc_final_ess_check`, `smc_final_ess_rows` | stop the RW recorded phase once the pooled ESS of every listed row (names; default all) reaches the target, checked every `smc_final_ess_check` (default `5`) stored states; `smc_nfinal` stays the cap |
+| `smc_checkpoint` | (default `true`, random-walk and NUTS SMC, not persistent sampling) the whole sampler state in `<output.dir>/smc_checkpoint.jls`: after every tempering stage, and inside random-walk stages and the recorded phase every `smc_checkpoint_minutes` (default `10`) and on request. Up to ~200 MB; deleted once a complete run has written its outputs. Requests are files that a running job looks for after every draw, created by `scripts/smc_request.sh save\|stop\|finish <root>`: `save` writes the checkpoint now; `stop` writes it and exits with code 75; `finish` ends the recorded phase (from 4 recorded states on) and writes the normal outputs, `finished_early = true` in `smc_summary.txt`, verdict at best `warn`, checkpoint kept. Never stop a job with a signal |
+| `smc_resume` | (default `false`) continue from `smc_checkpoint.jls` if there is one, else start normally: set it in every long run's config, so that starting the job again continues it. On the CPU exactly the uninterrupted run, except for SEOBNRv5PHM, whose FFT length depends on the masses that the process has seen (log L to ~5e-4, as between batches); on the GPU not tested yet. The likelihood, prior, `nwalkers`, the phase shear and `smc_rw_thin` must not have changed |
+| `smc_recon_samples` | calibration + distance marginalization: the (curve, d_L) reconstruction keeps every s-th recorded state, at least this many draws in all (default `40000`; `0`: every state). `chain.jls`, `calibration_draws.jls` and `prior_weights.jls` hold the kept states only (`reconstructed_states` in `smc_summary.txt`); `draws_before_reconstruction.jls` holds them all |
 
 `scripts/configs/gw150914_h1l1_seobnrv5hm_speed_jaxprior_best2_s44_cuda.toml` is a complete
 example.
@@ -154,6 +176,9 @@ sampler that fails to move would show as percentiles clustered near 0.5 -- the t
 `dir`: where results are written (created if missing). `record_chain` (nuts only, default
 `true`): keep the full `(nparams, nwalkers, nsteps)` chain and compute Rhat/ESS diagnostics --
 set `false` to skip if you only want the final state.
+`posterior_csv` (default `false`; needs `record_chain`): also write `posterior_samples.csv`, the post-warmup chain
+pooled over walkers and draws in physical coordinates (spins mapped, geocentric coalescence time `t_geocent` relative
+to `trigger_time`, `dec`, calibration node values); see `_write_posterior_csv` in `run_from_config.jl`.
 
 ## What gets written
 

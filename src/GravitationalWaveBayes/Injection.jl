@@ -59,12 +59,14 @@ function time_at_frequency(model::PAF2Model, m1, m2, chi1, chi2, f)
     return KernelFused._seobv5f2_time_shift(coeffs, (fref=Float64(f), toff=0.0))
 end
 
-# IMRPhenomXAS: `-Phi'(f) / 2 pi` of the intrinsic phase (`KernelFused._xas_time_shift`). XAS's phase has no
-# merger-time alignment, so this time origin is NOT the merger: with `time_ref_frequency` use a numeric
-# `time_ref_offset` shared with the other model(s) when comparing time rows across models.
+# IMRPhenomXAS: the time from LAL's coalescence time (LALSuite's merger-time alignment, `KernelFused._xas_lal_frame`)
+# to the frequency `f`: `-Phi'(f) / 2 pi` of the intrinsic phase (`KernelFused._xas_time_shift`, the kernels' frame)
+# plus LAL's hybrid time shift.
 function time_at_frequency(model::IMRPhenomXAS, m1, m2, chi1, chi2, f)
     mc, eta = KernelFused._chirp_mass_eta(m1, m2)
-    return KernelFused._xas_time_shift(_xas_phi_coeffs(model, mc, eta, chi1, chi2), (fref=Float64(f), toff=0.0))
+    pc = _xas_phi_coeffs(model, mc, eta, chi1, chi2)
+    tk, _ = KernelFused._xas_lal_frame(pc, eta, chi1, chi2, 0.0, 0.0, f, (; fref = 0.0))   # tk = Delta
+    return KernelFused._xas_time_shift(pc, (fref=Float64(f), toff=0.0)) + tk
 end
 
 # IMRPhenomXHM: the (2,2) mode's -Phi'(f) / 2 pi (`KernelFused._xhm_time_shift`: XAS's plus the XHM timeshift term).
@@ -76,7 +78,9 @@ end
 # IMRPhenomD: its phase enters as exp(-i Phi), so t* = +Phi'(f) / 2 pi (`KernelFused._pd_time_shift`).
 function time_at_frequency(model::IMRPhenomD, m1, m2, chi1, chi2, f)
     mc, eta = KernelFused._chirp_mass_eta(m1, m2)
-    return KernelFused._pd_time_shift(KernelFused._phi_coeffs(model, mc, eta, chi1, chi2), (fref=Float64(f), toff=0.0))
+    pc = KernelFused._phi_coeffs(model, mc, eta, chi1, chi2)
+    tk, _ = KernelFused._pd_lal_sampled(model, m1, m2, chi1, chi2, 0.0, 0.0, f)   # LAL's merger-time alignment
+    return KernelFused._pd_time_shift(pc, (fref=Float64(f), toff=0.0)) + tk
 end
 
 _inner(a, b, psd, df) = 4 * df * real(sum(conj(a[i]) * b[i] / psd[i] for i in eachindex(a) if psd[i] > 0))

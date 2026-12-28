@@ -4,7 +4,7 @@ export batched_log_likelihood_kernel!
 
 using KernelAbstractions
 import LinearAlgebra
-using ..Types: PEConfig, LikelihoodData
+using ..Types: PEConfig, LikelihoodData, phm_start_frequency, phm_device_only
 import ..GPU
 using GravitationalWaveforms: Ampl, Phi, IMRPhenomD, IMRPhenomXAS, IMRPhenomXP, IMRPhenomXHM, IMRPhenomXPHM, AlignedSpinPNHamF2, SEOBNRv5AlignedSpinF2, SEOBNRv5PHM
 using ..Types: PAF2Model
@@ -14,7 +14,8 @@ import GravitationalWaveforms
 # f_ref; row 10 the L_N inclination; row 7 the reference phase).
 const _Prec15 = Union{IMRPhenomXP,IMRPhenomXPHM,SEOBNRv5PHM}
 using GravitationalWaveforms: _phi_coeffs, _phi_scalar, _ampl_coeffs, _ampl_scalar, GMsun_over_c3, GMsun_over_c2_Gpc
-using GravitationalWaveforms: _xas_phi_coeffs, _xas_phi_scalar, _xas_ampl_coeffs, _xas_ampl_scalar, _xas_precessing_final_spin
+using GravitationalWaveforms: _xas_phi_coeffs, _xas_phi_scalar, _xas_ampl_coeffs, _xas_ampl_scalar, _xas_precessing_final_spin,
+                              _xas_hybrid_time_shift
 using GravitationalWaveforms: _xas_phi_ins_deriv, _xas_phi_int_deriv, _xas_phi_mrd_deriv
 using GravitationalWaveforms: _xas_phi_ins_val, _xas_phi_int_val, _xas_phi_mrd_val, _xas_amp_ins_val, _xas_amp_rd_val
 using GravitationalWaveforms: _asphf2_phi_coeffs, _asphf2_phi_scalar, _asphf2_ampl_coeffs, _asphf2_ampl_scalar
@@ -344,6 +345,33 @@ use) -- a smooth function of (mc, eta, chi1, chi2) that Enzyme differentiates.
     return -msec * dphi_dx / (2 * pi) + lik.toff
 end
 
+"""
+    _xas_lal_frame(pc, eta, chi1, chi2, t_c, phase, fref, lik) -> (t_c', phiRef)
+
+LALSuite's IMRPhenomXAS time and phase convention, so that the sampled `t_c` and `phase` are LAL's (what
+bilby / LALInference report): LAL aligns the (2,2) phase with its hybrid time shift (`IMRPhenomX_TimeShift_22`,
+[`_xas_hybrid_time_shift`](@ref) `t0`) and fixes the phase at `f_ref` to `2 phiRef + pi/4` (`phifRef`,
+`LALSimIMRPhenomX.c`). The kernels' template `combo A exp(i (Phi(f) - 2 pi f tsec - phiRef))` equals LAL's at
+`tsec = t_c + Delta` and `phiRef = Phi(f_ref) - 2 pi f_ref Delta + 3 pi / 4 - 2 phase`, `Delta = t0 M / 2 pi` (checked
+against `lalsimulation.SimInspiralChooseFDWaveform`: phase residual 1e-13 rad over the band; zero-noise bilby injections
+give logL = 0 at the true parameters). The orbital `phase` enters doubled, as in LAL. With `time_ref_frequency` the
+sampled time is the arrival time at that frequency, the same in both conventions: `t_c` is returned unchanged and
+[`_xas_time_shift`](@ref) (in the kernels' frame) still applies. `fref` = the phase reference frequency, the first
+frequency of the (first detector's) grid.
+"""
+@inline function _xas_lal_frame(pc, eta, chi1, chi2, t_c::T, phase::T, fref, lik) where {T}
+    delta = _xas_hybrid_time_shift(eta, chi1, chi2) * (pc.M * pc.GMsun_over_c3) / (2 * T(pi))
+    phiRef = _xas_phi_scalar(pc, T(fref)) - 2 * T(pi) * T(fref) * delta + 3 * T(pi) / 4 - 2 * phase
+    return t_c + ifelse(lik.fref > 0, zero(T), delta), phiRef
+end
+# The same from physical masses / spins (no likelihood options), for the legacy relative-binning paths that build
+# their coefficients from `(t_c, phase)` via `_extrinsic_setup`: map LAL's `(t_c, phase)` first.
+@inline function _xas_lal_sampled(model, m1, m2, chi1, chi2, t_c, phase, fref)
+    mc, eta = _chirp_mass_eta(m1, m2)
+    pc = _xas_phi_coeffs(model, mc, eta, chi1, chi2)
+    return _xas_lal_frame(pc, eta, chi1, chi2, t_c, phase, fref, (; fref = 0.0))
+end
+
 # Intrinsic XAS phase and amplitude at one frequency: `_xas_phi_scalar(pc, f)` (t0 = phiRef = 0) and
 # `_xas_ampl_scalar(ac, f)` bit for bit, but with `if` branches instead of nested `ifelse`, so only the
 # segment containing `f` is evaluated (`ifelse` evaluates the inspiral, intermediate and merger-ringdown
@@ -404,9 +432,10 @@ end
                                         det, gmst_val, freqs, strain, psd, lik)
     T = typeof(m1)
     mc, eta = _chirp_mass_eta(m1, m2)
-    phiRef, combo = _extrinsic_setup_phase_only(phase, ra, dec, theta_jn, psi, det, gmst_val)
+    _, combo = _extrinsic_setup_phase_only(phase, ra, dec, theta_jn, psi, det, gmst_val)
     pc = _xas_phi_coeffs(model, mc, eta, chi1, chi2)
     ac = _xas_ampl_coeffs(model, mc, eta, chi1, chi2, dL)
+    t_c, phiRef = _xas_lal_frame(pc, eta, chi1, chi2, t_c, phase, freqs[1], lik)
     tsec = t_c - _xas_time_shift(pc, lik)
     acc, hh, zr, zi = _xas_det_sums(pc, ac, combo, tsec, phiRef, freqs, strain, psd)
     df = freqs[2] - freqs[1]
@@ -443,6 +472,7 @@ in each bin (`r0` at the bin centre, slope `r1`), `sum conj(h) d w = sum A0 conj
     ac = _xas_ampl_coeffs(model, mc, eta, chi1, chi2, dL)
     g = rb.gmst
     dt_ref = ifelse(rb.geo & (rb.tref > 0), time_delay_from_geocenter_gmst(rb.dets[max(rb.tref, 1)], ra, dec, g), zero(T))
+    t_c, phase = _xas_lal_frame(pc, eta, chi1, chi2, t_c, phase, rb.fref0, lik)   # phase: the kernels' phiRef from here on
     t_c = t_c - _xas_time_shift(pc, lik)
     ll_plain = zero(T); hh = zero(T); zr = zero(T); zi = zero(T)
     ndet = length(rb.edges)
@@ -477,12 +507,12 @@ end
                                               gmst_val, lik, tref::Int)
     T = typeof(m1)
     mc, eta = _chirp_mass_eta(m1, m2)
-    phiRef = phase
     pfac = T(0.5) * (1 + cos(theta_jn) * cos(theta_jn))
     cfac = cos(theta_jn)
     pc = _xas_phi_coeffs(model, mc, eta, chi1, chi2)
     ac = _xas_ampl_coeffs(model, mc, eta, chi1, chi2, dL)
     dt_ref = ifelse(tref == 0, zero(T), time_delay_from_geocenter_gmst(det_tuple[max(tref, 1)], ra, dec, gmst_val))
+    t_c, phiRef = _xas_lal_frame(pc, eta, chi1, chi2, t_c, phase, freqs_tuple[1][1], lik)
     t_c = t_c - _xas_time_shift(pc, lik)
     ll_plain = zero(T); hh = zero(T); zr = zero(T); zi = zero(T)
     ndet = length(freqs_tuple)
@@ -512,6 +542,25 @@ end
 # relative to the reference detector), so with no options the values equal those kernels. t_shift(f_ref) is the
 # co-precessing (2,2) mode's: XAS's `_xas_time_shift` (XP) / `_xhm_time_shift` (XPHM) -- the same time frame as an
 # XAS / XHM pass 1.
+"""
+    _xp_lal_frame(mc, eta, chi1, chi2, setup, t_c, fref, lik) -> (final_spin, t_c', phi22)
+
+IMRPhenomXP's co-precessing (2,2) mode as LALSuite builds it: IMRPhenomXAS with the PRECESSING final spin
+(`setup.final_spin`, LAL's `PhenomXPFinalSpinMod`; pass it as `final_spin_override` to BOTH `_xas_phi_coeffs` and
+`_xas_ampl_coeffs` -- the kernels used the aligned one, which `GravitationalWaveforms.twist_up22` had already fixed: up
+to 2 nats at SNR 30-70), aligned by LAL's hybrid time shift (`tsec = t_c + Delta`) with the constant phase
+`phi22 = Phi(f_ref) - 2 pi f_ref Delta + 7 pi / 4` (the kernels' `phiRef` of the (2,2) coefficients; the orbital phase
+enters through `setup` only). Zero-noise LAL injections through bilby: logL = -1e-7 at the true parameters (was
+-1200..-4800). `t_c` unchanged with `time_ref_frequency`.
+"""
+@inline function _xp_lal_frame(mc, eta, chi1, chi2, setup, t_c::T, fref, lik) where {T}
+    fs = T(setup.final_spin)
+    pc = _xas_phi_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2; final_spin_override = fs)
+    delta = _xas_hybrid_time_shift(eta, chi1, chi2; final_spin_override = fs) * (pc.M * pc.GMsun_over_c3) / (2 * T(pi))
+    phi22 = _xas_phi_scalar(pc, T(fref)) - 2 * T(pi) * T(fref) * delta + 7 * T(pi) / 4
+    return fs, t_c + ifelse(lik.fref > 0, zero(T), delta), phi22
+end
+
 @inline function _xprec_state(::IMRPhenomXP, m1, m2, chi1, chi2, dL, phase, theta_jn, chi1x, chi1y, chi2x, chi2y, f_ref, lik,
                               freqs = nothing)
     T = typeof(m1)
@@ -519,9 +568,11 @@ end
     M_sec = (mc / eta^T(0.6)) * T(GMsun_over_c3)
     setup = _xp_precession_setup(m1, m2, chi1x, chi1y, chi1, chi2x, chi2y, chi2,
                                   f_ref, theta_jn, phase; GMsun_over_c3 = T(GMsun_over_c3))
-    ac = _xas_ampl_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2, dL)
-    tshift = _xas_time_shift(_xas_phi_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2), lik)
-    return (; mc, eta, chi1, chi2, M_sec, phase, setup, ac, tshift)
+    # LAL's frame: `phase` -> the (2,2) constant phi22, `tshift` lowered by Delta so `t_c - tshift` = LAL's t_c + Delta
+    fs, tl, phi22 = _xp_lal_frame(mc, eta, chi1, chi2, setup, zero(T), f_ref, lik)
+    ac = _xas_ampl_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2, dL; final_spin_override = fs)
+    tshift = _xas_time_shift(_xas_phi_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2; final_spin_override = fs), lik) - tl
+    return (; mc, eta, chi1, chi2, M_sec, phase = phi22, setup, ac, tshift, fs)
 end
 @inline function _xprec_state(model::IMRPhenomXPHM, m1, m2, chi1, chi2, dL, phase, theta_jn, chi1x, chi1y, chi2x, chi2y, f_ref, lik,
                               freqs = nothing)
@@ -567,7 +618,7 @@ end
 # same template for injections.
 @inline _xprec_det_pre(::IMRPhenomXP, st, tsec::T) where {T} =
     _xas_phi_coeffs(IMRPhenomXAS(), st.mc, st.eta, st.chi1, st.chi2; t0 = 2 * T(pi) * tsec / st.M_sec,
-                    phiRef = st.phase)    # time sign: see _PHASE_CONVENTION (the dense XP kernels' t0 = -t0)
+                    phiRef = st.phase, final_spin_override = st.fs)    # time sign: see _PHASE_CONVENTION (the dense XP kernels' t0 = -t0)
 @inline _xprec_det_pre(::IMRPhenomXPHM, st, tsec) = nothing
 @inline function _xprec_h_bin(::IMRPhenomXP, st, pc, Fplus, Fcross, tsec::T, f) where {T}
     amp = _xas_ampl_scalar(st.ac, f)
@@ -699,6 +750,29 @@ end
     msec = pc.M * pc.GMsun_over_c3
     return msec * _pd_dphi_dx(pc, msec * lik.fref) / (2 * pi) + lik.toff
 end
+"""
+    _pd_lal_frame(pc, ac, t_c, phase, fref, lik) -> (t_c', phase')
+
+IMRPhenomD in LALSuite's time / phase convention (`LALSimIMRPhenomD.c`: `phi -= t0 (Mf - MfRef) +
+2 phi0 + Phi(MfRef)`, `t0 = DPhiMRD(fmaxCalc)`, the merger-ringdown phase slope at the amplitude peak without the C1
+continuity term `C2MRD`), the analogue of [`_xas_lal_frame`](@ref) for the PhenomD kernels' template
+`A exp(-i (Phi(f) + 2 pi f tsec - phase'))`: `tsec = t_c - t0 M / 2 pi`, `phase' = 2 phase + Phi(f_ref) - t0 M f_ref`
+(checked against `SimInspiralChooseFDWaveform`: residual <= 3e-4 rad over the band, the `fpeak` precision of the
+port). `t_c` unchanged with `time_ref_frequency` (the sampled time is then physical).
+"""
+@inline function _pd_lal_frame(pc, ac, t_c::T, phase::T, fref, lik) where {T}
+    msec = pc.M * pc.GMsun_over_c3
+    t0 = _pd_dphi_dx(pc, ac.fpeak) - pc.C2MRD
+    phk = 2 * phase + _phi_scalar(pc, T(fref)) - t0 * msec * T(fref)
+    return t_c + ifelse(lik.fref > 0, zero(T), -t0 * msec / (2 * T(pi))), phk
+end
+# The same from physical masses / spins (no likelihood options), for the legacy relative-binning paths.
+@inline function _pd_lal_sampled(model, m1, m2, chi1, chi2, t_c, phase, fref)
+    mc, eta = _chirp_mass_eta(m1, m2)
+    pc = _phi_coeffs(model, mc, eta, chi1, chi2)
+    ac = _ampl_coeffs(model, mc, eta, chi1, chi2, one(mc))
+    return _pd_lal_frame(pc, ac, t_c, phase, fref, (; fref = 0.0))
+end
 @inline function _pd_h(pc, ac, combo, tsec::T, phase::T, f) where {T}
     msec = pc.M * pc.GMsun_over_c3
     ph = _phi_scalar(pc, f) + ifelse(msec * f < pc.fcutPar, 2 * T(pi) * f * tsec - phase, zero(T))
@@ -723,6 +797,7 @@ end
     _, combo = _extrinsic_setup_phase_only(phase, ra, dec, theta_jn, psi, det, gmst_val)
     pc = _phi_coeffs(model, mc, eta, chi1, chi2)
     ac = _ampl_coeffs(model, mc, eta, chi1, chi2, dL)
+    t_c, phase = _pd_lal_frame(pc, ac, t_c, phase, freqs[1], lik)
     tsec = t_c - _pd_time_shift(pc, lik)
     acc, hh, zr, zi = _pd_det_sums(pc, ac, combo, tsec, phase, freqs, strain, psd)
     df = freqs[2] - freqs[1]
@@ -736,6 +811,7 @@ end
     pc = _phi_coeffs(model, mc, eta, chi1, chi2)
     ac = _ampl_coeffs(model, mc, eta, chi1, chi2, dL)
     dt_ref = ifelse(tref == 0, zero(T), time_delay_from_geocenter_gmst(det_tuple[max(tref, 1)], ra, dec, gmst_val))
+    t_c, phase = _pd_lal_frame(pc, ac, t_c, phase, freqs_tuple[1][1], lik)
     t_c = t_c - _pd_time_shift(pc, lik)
     ll_plain = zero(T); hh = zero(T); zr = zero(T); zi = zero(T)
     @inbounds for d in 1:length(freqs_tuple)
@@ -1048,6 +1124,7 @@ end
 #   d val / d ll_plain = 1,  d val / d hh = 1/2 - E[u^2]/2,  d val / d zr = -1 + E[u],
 #   d val / d dL (explicit) = E[(zr - hh u) u] / dL,
 # E over the normalized integrand. Returns (val, E[u], E[u^2], E[(zr - hh u) u] / dL).
+@inline _dist_power(D::T, k) where {T<:Real} = k == 2 ? D * D : (k == 0 ? one(T) : exp(k * log(D)))
 @inline function _distance_marg_moments(ll_plain::T, hh::T, zr::T, dL::T, lik) where {T<:Real}
     minus_dd_half = ll_plain + hh / 2 - zr
     hhs = max(hh, T(1e-30))
@@ -1064,22 +1141,106 @@ end
     half = (Db - Da) / 2
     mid = (Db + Da) / 2
     k = lik.dpow
+    # (the scale m is the Gaussian's largest node, without the D^k factor: the integral does not depend on it, and this
+    # is called per calibration curve per walker, so no log at the nodes for the volume prior)
     m = T(-Inf)
     @inbounds for i in 1:_NDIST
         D = mid + half * T(_GL_X[i])
         u = dL / D
-        m = max(m, k * log(D) - hhs * u * u / 2 + zr * u)
+        m = max(m, -hhs * u * u / 2 + zr * u)
     end
     acc = zero(T); au = zero(T); au2 = zero(T); ad = zero(T)
     @inbounds for i in 1:_NDIST
         D = mid + half * T(_GL_X[i])
         u = dL / D
-        wgt = T(_GL_W[i]) * exp(k * log(D) - hhs * u * u / 2 + zr * u - m)
+        wgt = T(_GL_W[i]) * _dist_power(D, k) * exp(-hhs * u * u / 2 + zr * u - m)
         acc += wgt; au += wgt * u; au2 += wgt * u * u; ad += wgt * (zr - hhs * u) * u
     end
     lognorm = log((T(lik.dhi)^(k + 1) - T(lik.dlo)^(k + 1)) / (k + 1))
     return minus_dd_half + m + log(acc * half) - lognorm, au / acc, au2 / acc, ad / (acc * dL)
 end
+
+# Reduced-precision value paths of calibration marginalization (XPHM `_mbp_device`, SEOBNRv5PHM
+# `phm_calmarg(...; precision)`): rounding of the curve-GEMM inputs to Float32 (`:mixed`), TF32 (10-bit mantissa, round to
+# nearest even: `:tf32emu`, emulating A100 TF32 tensor-core inputs with Float32 accumulation) or Float64 (`:fp64v`).
+@inline _prec_round(::Val{:tf32emu}, x) = (b = reinterpret(UInt32, Float32(x));
+                                           reinterpret(Float32, (b + 0x00000fff + ((b >> 13) & 0x00000001)) & 0xffffe000))
+@inline _prec_round(::Val{:mixed}, x) = Float32(x)
+@inline _prec_round(::Val{:mixed2}, x) = Float32(x)
+@inline _prec_round(::Val, x) = Float64(x)
+# The curve-dependent part of `_distance_marg_moments`' value (value - (ll_plain + hh/2 - zr), i.e. without the <d|d>
+# term) in the element type of hh: the same window and nodes, with a one-pass log-sum-exp over the nodes (one exp per
+# node instead of two).
+@inline function _distq_value(hh::T, zr::T, dL::T, dlo::T, dhi::T, k::T, lognorm::T) where {T<:Real}
+    hhs = max(hh, T(1e-30))
+    ustar = zr / hhs
+    sig = 1 / sqrt(hhs)
+    umin = dL / dhi
+    umax = dL / dlo
+    a0 = clamp(ustar - 12 * sig, umin, umax)
+    b0 = clamp(ustar + 12 * sig, umin, umax)
+    ua = min(a0, max(umin, b0 - 24 * sig))
+    ub = max(b0, min(umax, a0 + 24 * sig))
+    Da = dL / ub
+    Db = dL / ua
+    half = (Db - Da) / 2
+    mid = (Db + Da) / 2
+    m = T(-Inf); acc = zero(T)
+    @inbounds for i in 1:_NDIST
+        D = mid + half * T(_GL_X[i])
+        u = dL / D
+        e = k * log(D) - hhs * u * u / 2 + zr * u
+        wi = T(_GL_W[i])
+        if e > m
+            acc = acc * exp(m - e) + wi
+            m = e
+        else
+            acc += wi * exp(e - m)
+        end
+    end
+    return m + log(acc * half) - lognorm
+end
+# Blocked accumulation of the reduced-precision curve GEMMs: HH, ZR may be nc x nw x nblk partial sums over nblk
+# contiguous bin blocks (each a separate GEMM over K = J / nblk), added here in Float64 -- the Float32 GEMM's accumulation
+# error grows with K (cuBLAS SGEMM, GTX 1650 Ti, K = 7010 / 14020: max |dlogL| 7e-3 vs 3e-4 for OpenBLAS); nc x nw: one block.
+@inline _blk_sum(H::AbstractArray{<:Any,3}, c, w) = (s = 0.0; @inbounds for b in axes(H, 3); s += Float64(H[c, w, b]); end; s)
+@inline _blk_sum(H::AbstractMatrix, c, w) = @inbounds H[c, w]
+# log-mean-exp over the nc curves of walker w in TC (one pass), q_c = distance-marginalized (or -hh/2 + zr) part from
+# HH, ZR (unscaled sums; c4 = 4 df); returns (m, s) with lse = m + log(s).
+@inline function _curve_lse(HH, ZR, w, nc::Int, c4::TC, dL::TC, lik) where {TC}
+    k = TC(lik.dpow); dlo = TC(lik.dlo); dhi = TC(lik.dhi)
+    lognorm = TC(log((lik.dhi^(lik.dpow + 1) - lik.dlo^(lik.dpow + 1)) / (lik.dpow + 1)))
+    md = lik.margdist
+    m = TC(-Inf); s = zero(TC)
+    @inbounds for c in 1:nc
+        hh = c4 * TC(_blk_sum(HH, c, w)); zr = c4 * TC(_blk_sum(ZR, c, w))
+        q = md ? _distq_value(hh, zr, dL, dlo, dhi, k, lognorm) : zr - hh / 2
+        if q > m
+            s = s * exp(m - q) + one(TC)
+            m = q
+        else
+            s += exp(q - m)
+        end
+    end
+    return m, s
+end
+
+# The blocked curve GEMMs: H[:, :, b] = A[:, block b] X[:, :, b]. X is stored blocked (kb x nw x nblk: the stacked
+# row j at (mod1(j, kb), w, cld(j, kb)), `_bstore!`; padding rows stay zero) so each block is a contiguous GEMM operand
+# (row views of a J x nw matrix are strided: cuBLAS ran the 8 blocks 6x slower than one GEMM, GTX 1650 Ti); A is padded
+# with zero columns to kb nblk.
+function _blocked_mul!(H, A, X::AbstractArray{<:Any,3})
+    kb = size(X, 1)
+    for b in axes(X, 3)
+        LinearAlgebra.mul!(view(H, :, :, b), view(A, :, (b - 1) * kb + 1:b * kb), view(X, :, :, b))
+    end
+    return H
+end
+@inline _bstore!(X, j, w, x) = (kb = size(X, 1); @inbounds X[(j - 1) % kb + 1, w, (j - 1) ÷ kb + 1] = x; nothing)
+# The padded host matrix (nc x kb nblk) of a curve operand M (nc x K) for nblk blocks.
+_bpad(M, nblk) = (kb = cld(size(M, 2), nblk); hcat(M, zeros(eltype(M), size(M, 1), kb * nblk - size(M, 2))))
+# Number of bin blocks of the reduced-precision curve GEMMs (`GRAVITATIONALWAVEBAYES_FP32_GEMM_BLOCKS`, default 8; Float64: 1).
+_gemm_blocks(TG) = TG === Float64 ? 1 : GPU.tuning(:FP32_GEMM_BLOCKS, 8)
 
 # `hh`, `zr`, `zi`: `<h,h>` and real/imag parts of `<d,h>` (all already scaled by `4 df`).
 @inline function _marg_combine(ll_plain::T, hh::T, zr::T, zi::T, dL::T, lik) where {T<:Real}
@@ -1295,6 +1456,7 @@ end
     dL = params[5, j]; t_c = params[6, j]; phase = params[7, j]
     ra = params[8, j]; dec = params[9, j]; theta_jn = params[10, j]; psi = params[11, j]
 
+    model isa IMRPhenomD && ((t_c, phase) = _pd_lal_sampled(model, m1, m2, chi1, chi2, t_c, phase, freqs[1]))   # LAL's frame
     mc, eta, t0, phiRef, combo = _extrinsic_setup(m1, m2, dL, t_c, phase, ra, dec, theta_jn, psi, det, gmst_val)
 
     phi_coeffs = _phi_coeffs(model, mc, eta, chi1, chi2; t0=t0, phiRef=phiRef)
@@ -1339,7 +1501,9 @@ untouched.
     det = _geometry_from_array(geom_flat, 1)
     gmst_val = gmst_arr[1]
 
-    mc, eta, t0, phiRef, combo = _extrinsic_setup(m1[j], m2[j], dL[j], t_c[j], phase[j], ra[j],
+    tcj, phj = t_c[j], phase[j]
+    model isa IMRPhenomD && ((tcj, phj) = _pd_lal_sampled(model, m1[j], m2[j], chi1[j], chi2[j], tcj, phj, freqs[1]))   # LAL's frame
+    mc, eta, t0, phiRef, combo = _extrinsic_setup(m1[j], m2[j], dL[j], tcj, phj, ra[j],
                                                    dec[j], theta_jn[j], psi[j], det, gmst_val)
 
     phi_coeffs = _phi_coeffs(model, mc, eta, chi1[j], chi2[j]; t0=t0, phiRef=phiRef)
@@ -1718,17 +1882,17 @@ end
 
     mc, eta = _chirp_mass_eta(m1, m2)
     M_sec = (mc / eta^T(0.6)) * T(GMsun_over_c3)
-    t0 = -2 * T(pi) * t_c / M_sec
-    phiRef = phase
 
     Fplus, Fcross = antenna_response_gmst(det, ra, dec, psi, gmst_val)
 
     f_ref = freqs[1]
     setup = _xp_precession_setup(m1, m2, chi1x, chi1y, chi1, chi2x, chi2y, chi2,
                                   f_ref, theta_jn, phase; GMsun_over_c3 = T(GMsun_over_c3))
+    fs, tl, phiRef = _xp_lal_frame(mc, eta, chi1, chi2, setup, t_c, f_ref, (; fref = 0.0))   # LAL's frame
+    t0 = -2 * T(pi) * tl / M_sec
 
-    phi_coeffs = _xas_phi_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2; t0=-t0, phiRef=phiRef)   # time sign: see _PHASE_CONVENTION
-    ampl_coeffs = _xas_ampl_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2, dL)
+    phi_coeffs = _xas_phi_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2; t0=-t0, phiRef=phiRef, final_spin_override=fs)   # time sign: see _PHASE_CONVENTION
+    ampl_coeffs = _xas_ampl_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2, dL; final_spin_override=fs)
 
     acc = zero(T)
     @inbounds for i in eachindex(freqs)
@@ -2024,6 +2188,7 @@ end
 
     mc, eta = _chirp_mass_eta(m1, m2)
     M_sec = (mc / eta^T(0.6)) * T(GMsun_over_c3)
+    model isa IMRPhenomD && ((t_c, phase) = _pd_lal_sampled(model, m1, m2, chi1, chi2, t_c, phase, freqs_tuple[1][1]))   # LAL's frame
     phiRef = phase
     pfac = T(0.5) * (1 + cos(theta_jn) * cos(theta_jn))
     cfac = cos(theta_jn)
@@ -2175,13 +2340,13 @@ end
 
     mc, eta = _chirp_mass_eta(m1, m2)
     M_sec = (mc / eta^T(0.6)) * T(GMsun_over_c3)
-    phiRef = phase
 
     # Detector-independent (hoisted outside the 1:ndet loop below): setup/ampl_coeffs.
     f_ref = freqs_tuple[1][1]
     setup = _xp_precession_setup(m1, m2, chi1x, chi1y, chi1, chi2x, chi2y, chi2,
                                   f_ref, theta_jn, phase; GMsun_over_c3 = T(GMsun_over_c3))
-    ampl_coeffs = _xas_ampl_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2, dL)
+    fs, tl, phiRef = _xp_lal_frame(mc, eta, chi1, chi2, setup, t_c, f_ref, (; fref = 0.0))   # LAL's frame
+    ampl_coeffs = _xas_ampl_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2, dL; final_spin_override=fs)
 
     acc = zero(T)
     ndet = length(freqs_tuple)
@@ -2192,9 +2357,9 @@ end
         # Detector-specific (recomputed every iteration): t0/phi_coeffs (time-delay-shifted t_c)
         # and Fplus/Fcross (detector geometry).
         dt_geo = time_delay_from_geocenter_gmst(det_d, ra, dec, gmst_val)
-        t0 = -2 * T(pi) * (t_c + dt_geo) / M_sec
+        t0 = -2 * T(pi) * (tl + dt_geo) / M_sec
         Fplus, Fcross = antenna_response_gmst(det_d, ra, dec, psi, gmst_val)
-        phi_coeffs = _xas_phi_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2; t0=-t0, phiRef=phiRef)   # time sign: see _PHASE_CONVENTION
+        phi_coeffs = _xas_phi_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2; t0=-t0, phiRef=phiRef, final_spin_override=fs)   # time sign: see _PHASE_CONVENTION
 
         det_acc = zero(T)
         for i in eachindex(freqs_d)
@@ -2623,8 +2788,8 @@ function batched_log_likelihood_kernel!(
         return ll
     end
 
-    # time_ref_frequency / phase_ref_frequency: the device stages also on the CPU (the reference `hphc` path has neither)
-    if model isa SEOBNRv5PHM && (!(backend isa KernelAbstractions.CPU) || cfg.time_ref_frequency > 0 || cfg.phase_ref_frequency > 0)
+    # time_ref / phase_ref / waveform_start frequency: the device stages also on the CPU (the reference `hphc` path has none)
+    if model isa SEOBNRv5PHM && (!(backend isa KernelAbstractions.CPU) || phm_device_only(cfg))
         return seobnr_phm_device_loglikelihood!(ll, params, cfg, data; backend = backend)
     end
 
@@ -2775,8 +2940,8 @@ function batched_log_likelihood_kernel!(
         return ll
     end
 
-    # time_ref_frequency / phase_ref_frequency: the device stages also on the CPU (the reference `hphc` path has neither)
-    if model isa SEOBNRv5PHM && (!(backend isa KernelAbstractions.CPU) || cfg.time_ref_frequency > 0 || cfg.phase_ref_frequency > 0)
+    # time_ref / phase_ref / waveform_start frequency: the device stages also on the CPU (the reference `hphc` path has none)
+    if model isa SEOBNRv5PHM && (!(backend isa KernelAbstractions.CPU) || phm_device_only(cfg))
         return seobnr_phm_device_loglikelihood!(ll, params, cfg, data; backend = backend)
     end
 

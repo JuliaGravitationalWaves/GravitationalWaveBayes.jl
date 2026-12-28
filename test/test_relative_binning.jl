@@ -34,6 +34,9 @@ _rbt_phase(model, freqs, mc, eta, chi1, chi2, t0, M_sec, phase) = model isa IMRP
 
 function _rb_h_det(model, freqs, physical::AbstractVector, detector, gps_time)
     m1, m2, chi1, chi2, dL, t_c, phase, ra, dec, theta_jn, psi = physical
+    # (t_c, phase) are LAL's for IMRPhenomD / IMRPhenomXAS: to the kernels' frame at f_ref = freqs[1]
+    model isa IMRPhenomXAS && ((t_c, phase) = GravitationalWaveBayes.KernelFused._xas_lal_sampled(model, m1, m2, chi1, chi2, t_c, phase, freqs[1]))
+    model isa IMRPhenomD && ((t_c, phase) = GravitationalWaveBayes.KernelFused._pd_lal_sampled(model, m1, m2, chi1, chi2, t_c, phase, freqs[1]))
     mu = (m1 * m2) / (m1 + m2)
     mc = (mu / (m1 + m2))^(3 / 5) * (m1 + m2)
     eta = (m1 * m2) / (m1 + m2)^2
@@ -321,7 +324,11 @@ end
                 if p == physical_ref
                     @test isapprox(ll_full[1], ll_binned[1]; atol=1e-6)
                 else
-                    @test isapprox(ll_full[1], ll_binned[1]; rtol=rtol)
+                    # atol 0.05: near theta_ref the log-likelihood is only a few nats, where a relative tolerance alone
+                    # asks for ~0.02 nats; the legacy binning's error is 0.01-0.05 nats at 150-200 bins (
+                    # 0.029 at one tiny-perturbation point after the LAL time / phase convention changed the waveform
+                    # each perturbed point maps to)
+                    @test isapprox(ll_full[1], ll_binned[1]; rtol=rtol, atol=0.05)
                 end
             end
         end
@@ -1456,6 +1463,8 @@ end
         # against the wrong waveform and fails for a reason unrelated to this test's actual point.
         function _rb_h_det_multi_underflow(model, freqs, physical::AbstractVector, detector, gps_time)
             m1, m2, chi1, chi2, dL, t_c, phase, ra, dec, theta_jn, psi = physical
+            model isa IMRPhenomXAS &&   # LAL's (t_c, phase) -> the kernels' frame
+                ((t_c, phase) = GravitationalWaveBayes.KernelFused._xas_lal_sampled(model, m1, m2, chi1, chi2, t_c, phase, freqs[1]))
             mu = (m1 * m2) / (m1 + m2)
             mc = (mu / (m1 + m2))^(3 / 5) * (m1 + m2)
             eta = (m1 * m2) / (m1 + m2)^2

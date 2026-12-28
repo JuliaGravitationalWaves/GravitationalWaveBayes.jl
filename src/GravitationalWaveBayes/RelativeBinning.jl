@@ -15,7 +15,7 @@ using GravitationalWaveforms: _xp_precession_setup, _xp_twist_up22, _xp_apply_ze
 using GravitationalWaveforms: _xhm_system_setup, _xhm_mode_setup, _xhm_mode32_setup, _xhm_hphc_scalar, _xphm_hphc_scalar
 using GravitationalWaveData: gmst, time_delay_from_geocenter, compute_antenna_response, geometry, antenna_response_gmst,
     time_delay_from_geocenter_gmst
-using ..KernelFused: _xphm_prec_setup, _chirp_mass_eta, _phi_t0, _extrinsic_setup, _safe_div,
+using ..KernelFused: _xphm_prec_setup, _chirp_mass_eta, _phi_t0, _extrinsic_setup, _safe_div, _xas_lal_sampled, _pd_lal_sampled, _xp_lal_frame,
     _SEOBV5F2_DEADZONE_LOGLIKELIHOOD, _seobv5f2_apply_deadzone_reject
 
 # ---------------------------------------------------------------------------------------------
@@ -478,6 +478,10 @@ function build_relative_binning(model, params_ref::AbstractVector{T}, data::Like
     @assert length(params_ref) == 11
     m1, m2, chi1, chi2, dL, t_c, phase, ra, dec, theta_jn, psi = params_ref
     gmst_val = gmst(data.gps_time)
+    model isa IMRPhenomXAS &&     # LAL's t_c / phase -> the kernels' frame (`KernelFused._xas_lal_frame`)
+        ((t_c, phase) = _xas_lal_sampled(model, m1, m2, chi1, chi2, t_c, phase, data.freqs[1]))
+    model isa IMRPhenomD &&       # (`KernelFused._pd_lal_frame`)
+        ((t_c, phase) = _pd_lal_sampled(model, m1, m2, chi1, chi2, t_c, phase, data.freqs[1]))
     mc, eta, t0, phiRef, combo = _extrinsic_setup(m1, m2, dL, t_c, phase, ra, dec, theta_jn, psi, geometry(data.detector), gmst_val)
 
     freqs = data.freqs
@@ -637,17 +641,16 @@ function build_relative_binning(model::IMRPhenomXP, params_ref::AbstractVector{T
 
     mc, eta = _chirp_mass_eta(m1, m2)
     M_sec = (mc / eta^T(0.6)) * T(GMsun_over_c3)
-    t0 = -2 * T(pi) * t_c / M_sec
-    phiRef = phase
-
     Fplus, Fcross = compute_antenna_response(data.detector, ra, dec, psi, data.gps_time)
 
     f_ref = freqs[1]
     setup = _xp_precession_setup(m1, m2, chi1x, chi1y, chi1, chi2x, chi2y, chi2,
                                   f_ref, theta_jn, phase; GMsun_over_c3=T(GMsun_over_c3))
+    fs, tl, phiRef = _xp_lal_frame(mc, eta, chi1, chi2, setup, t_c, f_ref, (; fref = 0.0))   # LAL's frame
+    t0 = -2 * T(pi) * tl / M_sec
 
-    phi_coeffs = _xas_phi_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2; t0=-t0, phiRef=phiRef)
-    ampl_coeffs = _xas_ampl_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2, dL)
+    phi_coeffs = _xas_phi_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2; t0=-t0, phiRef=phiRef, final_spin_override=fs)
+    ampl_coeffs = _xas_ampl_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2, dL; final_spin_override=fs)
 
     href_dense = Vector{Complex{T}}(undef, n)
     @inbounds for i in 1:n
@@ -1073,6 +1076,7 @@ end
     dL = params[5, j]; t_c = params[6, j]; phase = params[7, j]
     ra = params[8, j]; dec = params[9, j]; theta_jn = params[10, j]; psi = params[11, j]
 
+    t_c, phase = _pd_lal_sampled(model, m1, m2, chi1, chi2, t_c, phase, edges[1])   # LAL's frame -> the kernels'
     mc, eta, t0, phiRef, combo = _extrinsic_setup(m1, m2, dL, t_c, phase, ra, dec, theta_jn, psi, det, gmst_val)
 
     phi_coeffs = _phi_coeffs(model, mc, eta, chi1, chi2; t0=t0, phiRef=phiRef)
@@ -1112,6 +1116,7 @@ end
     dL = params[5, j]; t_c = params[6, j]; phase = params[7, j]
     ra = params[8, j]; dec = params[9, j]; theta_jn = params[10, j]; psi = params[11, j]
 
+    t_c, phase = _xas_lal_sampled(model, m1, m2, chi1, chi2, t_c, phase, edges[1])   # LAL's frame -> the kernels'
     mc, eta, t0, phiRef, combo = _extrinsic_setup(m1, m2, dL, t_c, phase, ra, dec, theta_jn, psi, det, gmst_val)
 
     phi_coeffs = _xas_phi_coeffs(model, mc, eta, chi1, chi2; t0=-t0, phiRef=phiRef)
@@ -1264,17 +1269,16 @@ end
 
     mc, eta = _chirp_mass_eta(m1, m2)
     M_sec = (mc / eta^T(0.6)) * T(GMsun_over_c3)
-    t0 = -2 * T(pi) * t_c / M_sec
-    phiRef = phase
-
     Fplus, Fcross = antenna_response_gmst(det, ra, dec, psi, gmst_val)
 
     f_ref = edges[1]
     setup = _xp_precession_setup(m1, m2, chi1x, chi1y, chi1, chi2x, chi2y, chi2,
                                   f_ref, theta_jn, phase; GMsun_over_c3=T(GMsun_over_c3))
+    fs, tl, phiRef = _xp_lal_frame(mc, eta, chi1, chi2, setup, t_c, f_ref, (; fref = 0.0))   # LAL's frame
+    t0 = -2 * T(pi) * tl / M_sec
 
-    phi_coeffs = _xas_phi_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2; t0=-t0, phiRef=phiRef)
-    ampl_coeffs = _xas_ampl_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2, dL)
+    phi_coeffs = _xas_phi_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2; t0=-t0, phiRef=phiRef, final_spin_override=fs)
+    ampl_coeffs = _xas_ampl_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2, dL; final_spin_override=fs)
 
     nb = length(A0)
     h_lo = _xp_h_det_scalar(edges[1], M_sec, ampl_coeffs, phi_coeffs, setup, Fplus, Fcross)
@@ -1430,7 +1434,7 @@ end
 
     mc, eta = _chirp_mass_eta(m1, m2)
     M_sec = (mc / eta^T(0.6)) * T(GMsun_over_c3)
-    phiRef = phase
+    t_c, phiRef = _pd_lal_sampled(model, m1, m2, chi1, chi2, t_c, phase, edges_tuple[1][1])   # LAL's frame -> the kernels'
     pfac = T(0.5) * (1 + cos(theta_jn) * cos(theta_jn))
     cfac = cos(theta_jn)
     ampl_coeffs = _ampl_coeffs(model, mc, eta, chi1, chi2, dL)
@@ -1487,7 +1491,7 @@ end
 
     mc, eta = _chirp_mass_eta(m1, m2)
     M_sec = (mc / eta^T(0.6)) * T(GMsun_over_c3)
-    phiRef = phase
+    t_c, phiRef = _xas_lal_sampled(model, m1, m2, chi1, chi2, t_c, phase, edges_tuple[1][1])   # LAL's frame -> the kernels'
     pfac = T(0.5) * (1 + cos(theta_jn) * cos(theta_jn))
     cfac = cos(theta_jn)
     ampl_coeffs = _xas_ampl_coeffs(model, mc, eta, chi1, chi2, dL)
@@ -1676,13 +1680,12 @@ end
 
     mc, eta = _chirp_mass_eta(m1, m2)
     M_sec = (mc / eta^T(0.6)) * T(GMsun_over_c3)
-    phiRef = phase
-
     # Detector-independent (hoisted outside the 1:ndet loop below): setup/ampl_coeffs.
     f_ref = edges_tuple[1][1]
     setup = _xp_precession_setup(m1, m2, chi1x, chi1y, chi1, chi2x, chi2y, chi2,
                                   f_ref, theta_jn, phase; GMsun_over_c3=T(GMsun_over_c3))
-    ampl_coeffs = _xas_ampl_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2, dL)
+    fs, tl, phiRef = _xp_lal_frame(mc, eta, chi1, chi2, setup, t_c, f_ref, (; fref = 0.0))   # LAL's frame
+    ampl_coeffs = _xas_ampl_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2, dL; final_spin_override=fs)
 
     acc = zero(T)
     ndet = length(edges_tuple)
@@ -1695,9 +1698,9 @@ end
         # Detector-specific (recomputed every iteration): t0/phi_coeffs (time-delay-shifted t_c)
         # and Fplus/Fcross (detector geometry).
         dt_geo = time_delay_from_geocenter_gmst(det_d, ra, dec, gmst_val)
-        t0 = -2 * T(pi) * (t_c + dt_geo) / M_sec
+        t0 = -2 * T(pi) * (tl + dt_geo) / M_sec
         Fplus, Fcross = antenna_response_gmst(det_d, ra, dec, psi, gmst_val)
-        phi_coeffs = _xas_phi_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2; t0=-t0, phiRef=phiRef)
+        phi_coeffs = _xas_phi_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2; t0=-t0, phiRef=phiRef, final_spin_override=fs)
 
         nb = length(A0)
         h_lo = _xp_h_det_scalar(edges[1], M_sec, ampl_coeffs, phi_coeffs, setup, Fplus, Fcross)

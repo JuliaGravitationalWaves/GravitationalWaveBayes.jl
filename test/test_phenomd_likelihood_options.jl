@@ -19,13 +19,20 @@ const FREQSd = collect(20.0:0.5:300.0)
 const TRUTHd = (36.0, 29.0, 0.3, -0.1, 0.4, 0.004, 1.3, 1.2, -0.4, 0.9, 0.6)
 const OTHERd = (36.5, 28.5, 0.25, -0.05, 0.42, 0.0045, 0.55, 1.25, -0.35, 1.05, 0.65)
 
+# (t_c, phase) LAL's (`KernelFused._pd_lal_frame`, written out here): LALSimIMRPhenomD's
+# t0 = DPhiMRD(fmaxCalc) (the merger-ringdown slope at the amplitude peak, without C2MRD), t -> t - t0 M / 2 pi,
+# phase -> 2 phase + Phi(f_ref) - t0 M f_ref at f_ref = freqs[1].
 function _pd_strain(freqs, det, phys; geocentric = false)
     m1, m2, chi1, chi2, dL, t_c, phase, ra, dec, theta_jn, psi = phys
     g = gmst(GPSd)
-    t = geocentric ? t_c + time_delay_from_geocenter_gmst(det, ra, dec, g) : t_c
     mc, eta = KFd._chirp_mass_eta(m1, m2)
     pc = KFd._phi_coeffs(PD, mc, eta, chi1, chi2)
     ac = KFd._ampl_coeffs(PD, mc, eta, chi1, chi2, dL)
+    msec = pc.M * pc.GMsun_over_c3
+    t0 = KFd._pd_dphi_dx(pc, ac.fpeak) - pc.C2MRD
+    t_c -= t0 * msec / 2pi
+    t = geocentric ? t_c + time_delay_from_geocenter_gmst(det, ra, dec, g) : t_c
+    phase = 2 * phase + KFd._phi_scalar(pc, freqs[1]) - t0 * msec * freqs[1]
     _, combo = KFd._extrinsic_setup_phase_only(phase, ra, dec, theta_jn, psi, geometry(det), g)
     return [KFd._pd_h(pc, ac, combo, t, phase, f) for f in freqs]
 end
@@ -116,7 +123,9 @@ end
     for (fref, off) in ((30.0, 0.0), (45.0, 0.37), (200.0, 0.0))     # inspiral, inspiral, merger-ringdown regions
         tstar = time_at_frequency(PD, m1, m2, chi1, chi2, fref)
         e = 1e-4
-        @test isapprox(tstar, -angle(h0(fref + e) / h0(fref - e)) / (2e) / 2pi; atol = 1e-7)
+        # measured from LAL's coalescence time: + LAL's merger-time alignment -t0 M / 2 pi
+        dlal = -(KFd._pd_dphi_dx(pc, ac.fpeak) - pc.C2MRD) * pc.M * pc.GMsun_over_c3 / 2pi
+        @test isapprox(tstar, -angle(h0(fref + e) / h0(fref - e)) / (2e) / 2pi + dlal; atol = 1e-7)
         q = copy(pos); q[6, 1] += tstar + off
         @test isapprox(_dloglike(data, _dcfg(; time_ref_frequency = fref, time_ref_offset = off), q)[1], base; rtol = 1e-10)
     end

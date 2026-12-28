@@ -453,6 +453,60 @@ end
     return _xphm_add(t, _xphm_twist(Val(4), Val(4), h44, an4, a0, e0, Y.y4, Y.d4))
 end
 
+# ---- `precision = :mixed2`: (hp, hc) in Float32 after the Float64 modes and angles ----
+# The co-precessing modes (`_xhm_modes_fast`: amplitude and phase) and the table-interpolated angles stay Float64;
+# alpha + alpha0 and epsilon + epsilon0 are reduced mod 2 pi in Float64; cos(beta/2), sin(beta/2), the modes and Y_lm
+# go to Float32 and the twist (Wigner-d powers, e^{i m alpha}, e^{-i m' epsilon}, 33 terms) runs in Float32, value only.
+_xphm_f32ex(ex) = ex isa Float64 ? Float32(ex) :
+    ex isa Expr ? ((ex.head === :call && ex.args[1] === :sqrt && ex.args[2] isa Float64) ? Float32(sqrt(ex.args[2])) :
+                   Expr(ex.head, map(_xphm_f32ex, ex.args)...)) : ex
+@generated function _xphm_twist32(::Val{l}, ::Val{mp}, h, cB, sB, al, ep, Y) where {l,mp}
+    dp = map(_xphm_f32ex, _xphm_wigner(l, mp))
+    sg = iseven(l) ? 1 : -1
+    ex = Any[Expr(:meta, :inline), :(c1 = cB), :(s1 = sB)]
+    for k in 2:2l
+        push!(ex, :($(Symbol(:c, k)) = $(Symbol(:c, k - 1)) * cB), :($(Symbol(:s, k)) = $(Symbol(:s, k - 1)) * sB))
+    end
+    push!(ex, :(E1 = Complex(cos(al), sin(al))))
+    for k in 2:l
+        push!(ex, :($(Symbol(:E, k)) = $(Symbol(:E, k - 1)) * E1))
+    end
+    Pt = Any[]; Ct = Any[]
+    for (i, m) in enumerate(-l:l)
+        dpm = dp[i]
+        dmm = isodd(m + mp) ? :(-$(dp[2l + 2 - i])) : dp[2l + 2 - i]
+        emm = m == 0 ? :(one(E1)) : m > 0 ? :(conj($(Symbol(:E, m)))) : Symbol(:E, -m)
+        epm = m == 0 ? :(one(E1)) : m > 0 ? Symbol(:E, m) : :(conj($(Symbol(:E, -m))))
+        a = Symbol(:a, i); b = Symbol(:b, i)
+        push!(ex, :($a = $emm * $dmm), :($b = $epm * $dpm))
+        push!(Pt, :(Y[$i] * ($a + $sg * $b))); push!(Ct, :(Y[$i] * ($a - $sg * $b)))
+    end
+    sm(v) = foldl((x, y) -> :($x + $y), v)
+    push!(ex, :(P = $(sm(Pt))), :(C = $(sm(Ct))),
+          :(Ee = Complex(cos($mp * ep), -sin($mp * ep)) * (h / 2)), :(return (Ee * P, im * (Ee * C))))
+    return Expr(:block, ex...)
+end
+@inline _xphm_ang32(an, a0, e0) = (Float32(an[1]), Float32(an[2]), _mbp_rem2pi32(an[3] + a0), _mbp_rem2pi32(an[4] + e0))
+_mbp_has_modes32(::_XPHMSpec) = true
+@inline function _mbp_modes32(::_XPHMSpec, KT, w, f, stv::Val, KG, wg)
+    v = _xhm_views(stv, KT, w)
+    sys, ms21, ms33, ms44, m32 = v
+    Y = last(v)
+    h22, h21, h33, h32, h44 = _xhm_modes_fast(f, sys, ms21, ms33, ms44, m32)
+    an1, an2, an3, an4 = _xpbp_tab_angles4(KG, wg, _mbp_flatn(stv) + 1, log(f))
+    a0 = Y.a0; e0 = Y.e0
+    b1 = _xphm_ang32(an1, a0, e0); b2 = _xphm_ang32(an2, a0, e0)
+    b3 = _xphm_ang32(an3, a0, e0); b4 = _xphm_ang32(an4, a0, e0)
+    y2 = ntuple(i -> Float32(Y.y2[i]), Val(5)); y3 = ntuple(i -> Float32(Y.y3[i]), Val(7))
+    y4 = ntuple(i -> Float32(Y.y4[i]), Val(9))
+    t1 = _xphm_twist32(Val(2), Val(2), ComplexF32(h22), b2..., y2)
+    t2 = _xphm_twist32(Val(2), Val(1), ComplexF32(h21), b1..., y2)
+    t3 = _xphm_twist32(Val(3), Val(3), ComplexF32(h33), b3..., y3)
+    t4 = _xphm_twist32(Val(3), Val(2), ComplexF32(h32), b2..., y3)
+    t5 = _xphm_twist32(Val(4), Val(4), ComplexF32(h44), b4..., y4)
+    return (t1[1] + t2[1] + t3[1] + t4[1] + t5[1], t1[2] + t2[2] + t3[2] + t4[2] + t5[2])
+end
+
 # ---- XPHM 223 GEMM values in two stages ----
 # One thread per (bin, walker) running a width-7 Enzyme forward pass over all 5 modes, the 4 table interpolations and
 # the 33-term twist (`_mbp_gemm_modes_kernel!`) took 255 registers + an 11.9 KB stack frame with ~145 KB of spill

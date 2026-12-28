@@ -2,6 +2,7 @@ using Test
 using Random
 using GravitationalWaveBayes
 using GravitationalWaveforms: IMRPhenomXP, IMRPhenomXPHM, IMRPhenomXAS
+import GravitationalWaveforms
 using GravitationalWaveData: H1, L1, gmst, antenna_response_gmst, geometry, time_delay_from_geocenter_gmst
 import KernelAbstractions
 
@@ -104,8 +105,16 @@ end
         p = OTHERp
         st = KFp._xprec_state(model, p[1], p[2], p[3], p[4], p[5], p[7], p[10], p[12], p[13], p[14], p[15], FREQSp[1],
                               (fref = fref, toff = 0.0))
-        model isa IMRPhenomXP && @test st.tshift ≈ time_at_frequency(IMRPhenomXAS(), p[1], p[2], p[3], p[4], fref)
-        q = copy(pos); q[6, 1] += st.tshift + off
+        # IMRPhenomXP: the kernels' t* uses the PRECESSING final spin, and LAL's t_c is Delta before the
+        # kernels' time origin (`_xp_lal_frame`), so the sampled time is t_c + t* + Delta + offset. XPHM: already LAL's.
+        delta = 0.0
+        if model isa IMRPhenomXP
+            mc, eta = KFp._chirp_mass_eta(p[1], p[2])
+            fs, delta, _ = KFp._xp_lal_frame(mc, eta, p[3], p[4], st.setup, 0.0, FREQSp[1], (; fref = 0.0))
+            pcf = GravitationalWaveforms._xas_phi_coeffs(IMRPhenomXAS(), mc, eta, p[3], p[4]; final_spin_override = fs)
+            @test st.tshift ≈ KFp._xas_time_shift(pcf, (fref = fref, toff = 0.0))
+        end
+        q = copy(pos); q[6, 1] += st.tshift + delta + off
         @test isapprox(_ploglike(model, data, _pcfg(; time_ref_frequency = fref, time_ref_offset = off), q)[1], base; rtol = 1e-10)
     end
 end

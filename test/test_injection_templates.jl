@@ -2,7 +2,8 @@ using Test
 using Random
 using GravitationalWaveBayes
 using GravitationalWaveBayes: LikelihoodData, PEConfig, with_likelihood_options, simulate_injection
-using GravitationalWaveData: H1, L1, gmst
+using GravitationalWaveData: H1, L1, gmst, antenna_response_gmst, time_delay_from_geocenter_gmst
+import GravitationalWaveforms
 using GravitationalWaveforms: IMRPhenomXP, IMRPhenomXPHM, SEOBNRv5PHM
 
 # Injections for the precessing models are the likelihood's own detector templates (`KernelFused.xprec_strain`,
@@ -48,6 +49,30 @@ end
         KFi.seobnr_phm_device_loglikelihood!(ll, _iwalkers(), cfg, data)
         @test abs(ll[1]) < 1e-8 * info.network_optimal_snr^2
         @test ll[2] < -0.1 && ll[3] < -1e-3
+    end
+    # waveform_start_frequency against an independent template: GravitationalWaveforms.hphc from that start (f_ref = 20 Hz),
+    # projected as run_from_config's _phm_injection! (geocentre time). Measured: matched starts |logL| ~ 3e-14,
+    # 40/3 vs 18 Hz -0.33 at SNR^2 5100.
+    @testset "SEOBNRv5PHM waveform_start_frequency vs hphc" begin
+        T = _ITRUTH; fr = tmpl[1].freqs; g = gmst(_IGPS)
+        function inject(fs)
+            hp, hc = GravitationalWaveforms.hphc(SEOBNRv5PHM(), fr, T[1], T[2], (T[12], T[13], T[3]), (T[14], T[15], T[4]),
+                                                 T[5], T[10], T[7]; f_min = fs, f_ref = fr[1])
+            map(tmpl) do d
+                Fp, Fc = antenna_response_gmst(d.detector, T[8], T[9], T[11], g)
+                dt = time_delay_from_geocenter_gmst(d.detector, T[8], T[9], g)
+                LikelihoodData(d.freqs, [(Fp * hp[i] + Fc * hc[i]) * cis(-2pi * fr[i] * (T[6] + dt)) for i in eachindex(fr)],
+                               d.psd, d.detector, d.gps_time)
+            end
+        end
+        llat(cfg, data) = (ll = zeros(1); KFi.seobnr_phm_device_loglikelihood!(ll, reshape(copy(T), 15, 1), cfg, data); ll[1])
+        base = PEConfig{Float64}(length(fr), 1, 1e-3, 1)
+        c13 = with_likelihood_options(base; waveform_start_frequency = 40 / 3)
+        @test GravitationalWaveBayes.Types.phm_device_only(c13) && !GravitationalWaveBayes.Types.phm_device_only(base)
+        d13 = inject(40 / 3); d18 = inject(18.0)
+        @test abs(llat(c13, d13)) < 1e-10
+        @test abs(llat(base, d18)) < 1e-10           # default start = 0.9 f_low
+        @test llat(base, d13) < -0.05                # the start changes the template
     end
     @testset "noise" begin
         cfg = PEConfig{Float64}(length(tmpl[1].freqs), 1, 1e-3, 1)
