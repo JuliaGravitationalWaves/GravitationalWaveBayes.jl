@@ -1265,10 +1265,12 @@ end
             PNJ[91, s, w] = r[2]; PNJ[93, s, w] = r[3]; PNJ[94, s, w] = r[4]
         end
         step || return nothing
-        # J (forward mode, the nine directions batched)
-        _phm_fwd(gpu, _phm_pnstep_st!, _phm_jb(JO, JS, Val(9)), Enzyme.Const(s), Enzyme.Const(w),
-            Enzyme.BatchDuplicated(zi, ntuple(_phm_e9, Val(9)), false), Enzyme.Const(x), Enzyme.Const(h), Enzyme.Const(m1),
-            Enzyme.Const(1 - m1))
+        # J (forward mode, three passes of three directions: GW250114, 1024 walkers, V100, this stage 52 -> 35 us per walker against all nine at once)
+        for o in (0, 3, 6)
+            _phm_fwd(gpu, _phm_pnstep_st!, Enzyme.BatchDuplicated(JO, (JS[o + 1], JS[o + 2], JS[o + 3]), false), Enzyme.Const(s), Enzyme.Const(w),
+                Enzyme.BatchDuplicated(zi, (_phm_e9(o + 1), _phm_e9(o + 2), _phm_e9(o + 3)), false), Enzyme.Const(x), Enzyme.Const(h), Enzyme.Const(m1),
+                Enzyme.Const(1 - m1))
+        end
         for b in 1:9, a in 1:9
             PNJ[9a-9+b, s, w] = JS[b][a, s, w]
         end
@@ -1388,10 +1390,10 @@ end
 end
 
 # ---- (0') walker: model inputs P -> the 15 physical rows (+ the direct extrinsic gradients of (6')) ----
-@inline _phm_prep_dot(m1, m2, c1z, c2z, dL, ph, inc, c1x, c1y, c2x, c2y, fref, dt_s, fphi, g) =
-    _rd(g, KernelFused._phm_prep_vals(m1, m2, c1z, c2z, dL, ph, inc, c1x, c1y, c2x, c2y, fref, dt_s, fphi))
+@inline _phm_prep_dot(m1, m2, c1z, c2z, dL, ph, inc, c1x, c1y, c2x, c2y, fref, dt_s, fphi, fstart, g) =
+    _rd(g, KernelFused._phm_prep_vals(m1, m2, c1z, c2z, dL, ph, inc, c1x, c1y, c2x, c2y, fref, dt_s, fphi, fstart))
 const _PHM_PREP_ROWS = (1, 2, 3, 4, 5, 7, 10, 12, 13, 14, 15)
-@inline function _phm_prep_rev_body!(w, G, params, dP, EG, TP, fref, dt_s, fphi, SC, dSC, gpu)
+@inline function _phm_prep_rev_body!(w, G, params, dP, EG, TP, fref, dt_s, fphi, fstart, SC, dSC, gpu)
     @inbounds begin
         for k in 1:15
             G[k, w] = 0.0
@@ -1402,7 +1404,7 @@ const _PHM_PREP_ROWS = (1, 2, 3, 4, 5, 7, 10, 12, 13, 14, 15)
         r = _phm_grad(gpu, SC, dSC, w, _phm_prep_dot, Enzyme.Active(a[1]), Enzyme.Active(a[2]), Enzyme.Active(a[3]),
             Enzyme.Active(a[4]), Enzyme.Active(a[5]), Enzyme.Active(a[6]), Enzyme.Active(a[7]), Enzyme.Active(a[8]),
             Enzyme.Active(a[9]), Enzyme.Active(a[10]), Enzyme.Active(a[11]), Enzyme.Const(fref), Enzyme.Const(dt_s),
-            Enzyme.Const(fphi), Enzyme.Const(g))
+            Enzyme.Const(fphi), Enzyme.Const(fstart), Enzyme.Const(g))
         # (unrolled: r is a mixed tuple, the Const arguments' entries are `nothing`; a runtime index into it is dynamic)
         ntuple(Val(length(_PHM_PREP_ROWS))) do j
             G[_PHM_PREP_ROWS[j], w] = r[j]
@@ -1535,6 +1537,28 @@ function seobnr_phm_device_logl_grad!(ll, G, params, cfg::PEConfig, data; backen
         R.dGT, W.REC, W.DM, W.TP, N, R.SCc, R.dSCc, gpu, Val(sample_rev === :winacc)), nc)
     wk(_phm_wchunk_sum_body!, (R.GREC, R.GDM, R.RIB, R.RMB, R.DMB, W.REC, nc))
     stamp!(:rev_samples)
+    _phm_rev_tail!(G, params, cfg, W, R, backend, fh[1], df, N, gpu, chain_rev, stamp!)
+    return ll, G
+end
+# What the relative-binned closure runs once after its walker chunks: the t_ref reverse (after EG) and the chunk sums.
+function _phm_rev_mid!(R, W, cfg::PEConfig, backend, nw)
+    g = !(backend isa KernelAbstractions.CPU)
+    wg = g ? KernelFused._phm_wg(nw) : 1
+    wk(body, args) = KernelFused._phm_walker_k!(backend)(body, args; ndrange = nw, workgroupsize = wg)
+    wk(_phm_tref_rev_body!, (R.EG, R.dBUF, R.dP, W.BUF, W.DM, W.P, W.TP, Float64(cfg.time_ref_frequency)))
+    wk(_phm_wchunk_sum_body!, (R.GREC, R.GDM, R.RIB, R.RMB, R.DMB, W.REC, _PHM_NSAMPT))
+    KernelAbstractions.synchronize(backend)
+    return nothing
+end
+# (3') .. (0'): the reverse from the build back to the physical rows `G`. `fl`: the lowest data frequency.
+function _phm_rev_tail!(G, params, cfg::PEConfig, W, R, backend, fl, df, N, gpu, chain_rev, stamp!)
+    nw = W.nw
+    g = !(backend isa KernelAbstractions.CPU)
+    wg = g ? KernelFused._phm_wg(nw) : 1
+    sync() = KernelAbstractions.synchronize(backend)
+    wk(body, args) = KernelFused._phm_walker_k!(backend)(body, args; ndrange = nw, workgroupsize = wg)
+    nk(body, args, n1) = KernelFused._phm_sample_k!(backend)(body, args; ndrange = (n1, nw),
+        workgroupsize = g ? (32, 1) : (n1, 1))
     # (3')
     ND = KernelFused._PHM_ND
     _phm_post_rev!(backend, nw, R.GPRE, R.GQ, R.GDM, R.GREC, R.EG, W.P, R.dP, W.Z, R.dZ, W.DZ, R.dDZ, W.BUF, R.dBUF, W.SCR,
@@ -1596,11 +1620,12 @@ function seobnr_phm_device_logl_grad!(ll, G, params, cfg::PEConfig, data; backen
         wk(_phm_pnsum_body!, (R.GDM, R.PNJ, R.ZB, W.P, R.dP, W.DM, W.TP))
     end
     stamp!(:rev_pn)
-    wk(_phm_prep_rev_body!, (G, params, R.dP, R.EG, W.TP, fh[1], 1 / (N * df), Float64(cfg.phase_ref_frequency), R.SCw,
+    wk(_phm_prep_rev_body!, (G, params, R.dP, R.EG, W.TP, fl, 1 / (N * df), Float64(cfg.phase_ref_frequency),
+        KernelFused.phm_start_frequency(cfg, fl), R.SCw,
         R.dSCw, gpu))
     sync()
     stamp!(:rev_prep)
-    return ll, G
+    return nothing
 end
 
 # ---- the sampler interface: sampled coordinates (mc, q, chi1z, chi2z, dL, t_c, phase, ra, sin dec, cos incl, psi,
@@ -1722,18 +1747,39 @@ If the device call throws (an exception inside a kernel aborts the whole batch),
 walker on the KernelAbstractions CPU backend at the same FFT length; walkers that throw there get `-Inf` and are
 reported (parameters, and the first exception with its stack trace) -- so a sampler survives a waveform failure at a
 rare parameter point, and the point is recorded for a fix.
+
+`chunk > 0` (config `likelihood.device_chunk`): the batch is evaluated on the device in consecutive groups of `chunk`
+walkers, with device buffers (and the calibration-marginalization workspace) sized for one group only -- for long
+segments whose full batch does not fit in GPU memory (GW190814 PHM, 32 s at 4096 walkers, asked for a
+16 GiB block on a 32 GB V100). The result is the same as one call (each walker's likelihood is independent; the FFT
+length is chosen from the whole batch). Not with sampled calibration rows.
 """
 function seobnr_phm_loglik(data, cfg::PEConfig{T}; backend, nwalkers::Int, calibration = nothing,
-        calmarg = nothing, boxf = _call_log_prior_vec) where {T}
+        calmarg = nothing, boxf = _call_log_prior_vec, timers = nothing, precision::Symbol = :fp64,
+        chunk::Int = 0) where {T}
+    # `precision`: the calibration-marginalization value path (`KernelFused.phm_calmarg(...; precision)`:
+    # :fp64 default, :fp64v / :mixed / :tf32emu = real curve GEMMs in Float64 / Float32 / TF32-rounded, no moments);
+    # `curve_ll` requests need :fp64
+    (precision === :fp64 || calmarg !== nothing) || throw(ArgumentError("precision = :$precision needs calibration marginalization"))
+    # `timers`: a Dict{Symbol,Float64} accumulating the device likelihood's stage seconds (see
+    # `seobnr_phm_device_loglikelihood!`; synchronizes after each stage)
     cpu = backend isa KernelAbstractions.CPU
     dets = cpu ? data : _data_to_device(data)
     freqs_host = Array((data isa AbstractVector ? data[1] : data).freqs)
-    P = KernelAbstractions.allocate(backend, Float64, 15, nwalkers)
-    ll = KernelAbstractions.allocate(backend, Float64, nwalkers)
+    chunk >= 0 || throw(ArgumentError("chunk = $chunk: 0 (whole batch) or a positive group size"))
+    cw = chunk > 0 ? min(chunk, nwalkers) : nwalkers
+    (cw == nwalkers || calibration === nothing) ||
+        throw(ArgumentError("device_chunk: not with sampled calibration rows (use [calibration] mode = \"marginalize\")"))
     phys = zeros(15, nwalkers)
     cal, calrefresh!, ncal = _phm_cal_setup(calibration, backend, nwalkers)
     (calmarg === nothing || calibration === nothing) || throw(ArgumentError("calibration: sample OR marginalize, not both"))
-    calmarg === nothing || (cal = KernelFused.phm_calmarg(calmarg, data, nwalkers; backend = backend))
+    # device buffers per group size: `cw`, and the last group's if `cw` does not divide the batch
+    bufs = Dict{Int,Any}()
+    for n in unique((cw, nwalkers - cw * (cld(nwalkers, cw) - 1)))
+        c = calmarg === nothing ? cal : KernelFused.phm_calmarg(calmarg, data, n, precision; backend = backend)
+        bufs[n] = (KernelAbstractions.allocate(backend, Float64, 15, n), KernelAbstractions.allocate(backend, Float64, n), c)
+    end
+    cw < nwalkers && println("SEOBNRv5PHM device likelihood: ", nwalkers, " walkers in groups of ", cw); flush(stdout)
     nfail = Ref(0)
     # `curve_ll` (calibration marginalization only): receives the per-curve log-likelihoods (ncurves x nwalkers), e.g. to
     # draw each sample's response curve afterwards (the calibration posterior)
@@ -1746,15 +1792,34 @@ function seobnr_phm_loglik(data, cfg::PEConfig{T}; backend, nwalkers::Int, calib
         size(positions, 1) == 15 + ncal || throw(ArgumentError("expected $(15 + ncal) rows, got $(size(positions, 1))"))
         _phm_to_physical!(phys, positions)
         _phm_substitute_outside!(phys, box)
-        copyto!(P, phys)
         CALh = ncal > 0 ? calrefresh!(positions) : nothing
         N = KernelFused._phm_nfft(freqs_host, minimum(view(phys, 1, :) .+ view(phys, 2, :)))
         try
-            KernelFused.seobnr_phm_device_loglikelihood!(ll, P, cfg, dets; backend = backend, nfft = N, cal = cal)
-            copyto!(ll_out, Array(ll))
-            (curve_ll === nothing || !(cal isa KernelFused._PHMCalMarg)) || copyto!(curve_ll, Array(cal.LK))
+            for c0 in 1:cw:nwalkers
+                cols = c0:min(c0 + cw - 1, nwalkers)
+                P, ll, calc = bufs[length(cols)]
+                copyto!(P, cw == nwalkers ? phys : phys[:, cols])
+                KernelFused.seobnr_phm_device_loglikelihood!(ll, P, cfg, dets; backend = backend, nfft = N, cal = calc, timers)
+                copyto!(view(ll_out, cols), Array(ll))
+                (curve_ll === nothing || !(calc isa KernelFused._PHMCalMargV)) ||
+                    throw(ArgumentError("curve_ll needs precision = :fp64"))
+                (curve_ll === nothing || !(calc isa KernelFused._PHMCalMarg)) || copyto!(view(curve_ll, :, cols), Array(calc.LK))
+            end
         catch err
             cpu && rethrow()
+            # (the fallbacks below fill `ll_out` only: a caller of `curve_ll`, the (curve, d_L) reconstruction, would go on with
+            # the previous chunk's per-curve values and write wrong distances)
+            curve_ll === nothing || rethrow()
+            if ncal == 0
+                # the full batch throws but its halves usually do not (the serial CPU fallback below took ~15 min
+                # per event with 1000-curve marginalization): halves on the device, recursively; small groups on the CPU
+                println("SEOBNRv5PHM device likelihood threw (", first(sprint(showerror, err), 300), "); re-evaluating the batch in halves on the device",
+                        " (an out-of-memory error every call: set likelihood.device_chunk)"); flush(stdout)
+                GC.gc(true)   # free the failed call's device arrays before the halves allocate theirs (they did not)
+                _phm_device_halves!(ll_out, phys, collect(axes(phys, 2)), cfg, dets, data, backend, N, calmarg, precision, nfail)
+                ll_out .+= box
+                return ll_out
+            end
             @warn "SEOBNRv5PHM device likelihood threw; re-evaluating the batch walker by walker on the CPU" exception = err
             _phm_loglik_cpu_fallback!(ll_out, phys, cfg, data, N, nfail;
                                       cal = ncal > 0 ? (CALh, calibration.W, Val(calibration.nn)) :
@@ -1803,6 +1868,34 @@ function _phm_device_bisect(phys, cfg, dets, backend, N)
 end
 
 # Walker-by-walker CPU (KernelAbstractions) evaluation of a batch whose device call threw: -Inf for walkers that throw.
+function _phm_device_halves!(ll_out, phys, cols, cfg, dets, data, backend, N, calmarg, precision, nfail)
+    n = length(cols)
+    if n <= 32
+        l = zeros(n)
+        _phm_loglik_cpu_fallback!(l, phys[:, cols], cfg, data, N, nfail;
+                                  cal = calmarg === nothing ? nothing : KernelFused.phm_calmarg(calmarg, data, 1; backend = KernelAbstractions.CPU()))
+        ll_out[cols] .= l
+        return ll_out
+    end
+    ok = try
+        P = KernelAbstractions.allocate(backend, Float64, 15, n)
+        l = KernelAbstractions.allocate(backend, Float64, n)
+        copyto!(P, phys[:, cols])
+        c = calmarg === nothing ? nothing : KernelFused.phm_calmarg(calmarg, data, n, precision; backend = backend)
+        KernelFused.seobnr_phm_device_loglikelihood!(l, P, cfg, dets; backend = backend, nfft = N, cal = c)
+        ll_out[cols] .= Array(l)
+        true
+    catch err
+        # logged: silent failures at every level hid a fall to the serial CPU path (GPU idle for 25 min)
+        n >= 256 && (println("  device halves: a group of ", n, " walkers threw too (", first(sprint(showerror, err), 120), ")"); flush(stdout))
+        false
+    end
+    ok && return ll_out
+    h = n ÷ 2
+    _phm_device_halves!(ll_out, phys, cols[1:h], cfg, dets, data, backend, N, calmarg, precision, nfail)
+    _phm_device_halves!(ll_out, phys, cols[h+1:end], cfg, dets, data, backend, N, calmarg, precision, nfail)
+end
+
 function _phm_loglik_cpu_fallback!(ll_out, phys, cfg, data, N, nfail; cal = nothing)
     be = KernelAbstractions.CPU()
     l1 = zeros(1)

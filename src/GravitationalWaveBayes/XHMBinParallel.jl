@@ -649,20 +649,27 @@ end
 # Per walker: logL = log-mean-exp over the curves of the distance-marginalized l_k (ll_plain_k = dd - hh_k/2 + zr_k,
 # hh_k = 4 df HH[k, w], z_k = 4 df ZZ[k, w]); G1 = -2 df p_k E_k[u^2], G2 = 4 df p_k E_k[u] (the second pass's weights
 # a = A' G1, b = B' G2), GDL = sum p_k E_k[(zr - hh u) u] / dL. One thread per walker.
-@kernel function _mbp_cm_kernel!(LL, G1, G2, GDL, LK, EU, EU2, ED, @Const(HH), @Const(ZZ), @Const(DL), dd, df, nc::Int,
-                                 lik_arr)
-    w = @index(Global, Linear)
+# One thread per (curve, walker) for the distance moments, whose quadrature is the cost; then per walker the sum over the curves.
+# (Measured: one thread per walker kept the V100 at a fifth of its lanes at 1024 walkers, 48% of the binned gradient.)
+@kernel function _mbp_cm_curve_kernel!(LK, EU, EU2, ED, @Const(HH), @Const(ZZ), @Const(DL), dd, df, lik_arr)
+    k, w = @index(Global, NTuple)
     @inbounds begin
         T = Float64
         lik = KernelFused._lik_from_array(lik_arr)
         dL = DL[w]
+        hh = 4 * df * HH[k, w]; zr = 4 * df * real(ZZ[k, w])
+        lp = dd - hh / 2 + zr
+        v, eu, eu2, ed = lik.margdist ? KernelFused._distance_marg_moments(lp, hh, zr, dL, lik) : (lp, one(T), one(T), zero(T))
+        LK[k, w] = v; EU[k, w] = eu; EU2[k, w] = eu2; ED[k, w] = ed
+    end
+end
+@kernel function _mbp_cm_reduce_kernel!(LL, G1, G2, GDL, @Const(LK), @Const(EU), @Const(EU2), @Const(ED), df, nc::Int)
+    w = @index(Global, Linear)
+    @inbounds begin
+        T = Float64
         m = T(-Inf)
         for k in 1:nc
-            hh = 4 * df * HH[k, w]; zr = 4 * df * real(ZZ[k, w])
-            lp = dd - hh / 2 + zr
-            v, eu, eu2, ed = lik.margdist ? KernelFused._distance_marg_moments(lp, hh, zr, dL, lik) : (lp, one(T), one(T), zero(T))
-            LK[k, w] = v; EU[k, w] = eu; EU2[k, w] = eu2; ED[k, w] = ed
-            m = max(m, v)
+            m = max(m, LK[k, w])
         end
         s = zero(T)
         for k in 1:nc
@@ -679,6 +686,161 @@ end
             gdl += ifelse(ok, p * ED[k, w], zero(T))
         end
         GDL[w] = gdl
+    end
+end
+struct _MbpCm{A,B}
+    curve::A
+    reduce::B
+end
+_mbp_cm(backend) = _MbpCm(_mbp_cm_curve_kernel!(backend), _mbp_cm_reduce_kernel!(backend, 32))
+function (c::_MbpCm)(LL, G1, G2, GDL, LK, EU, EU2, ED, HH, ZZ, DL, dd, df, nc::Int, lik_arr; ndrange)
+    c.curve(LK, EU, EU2, ED, HH, ZZ, DL, dd, df, lik_arr; ndrange = (nc, ndrange))
+    c.reduce(LL, G1, G2, GDL, LK, EU, EU2, ED, df, nc; ndrange)
+    return nothing
+end
+
+# ---- Value-only calibration marginalization (`precision = :fp64v | :mixed | :tf32emu`) ----
+# The value needs only hh_k = 4 df (A V)_k and zr_k = 4 df Re (B U)_k, not the second pass (a = A' G1, b = B' G2: the
+# gradient's weights) nor Im (B U): Re (C U) = [Re C  Im C] [Re U; -Im U], so the curve contraction is two real GEMMs
+# HH = A V (nc x J x nw) and ZR = Q R (nc x 2J x nw) in the element type TG (Float64, or Float32 for `:mixed`),
+# against 1 real + 1 complex GEMM (5 real-GEMM units) per pass and two passes on the default path. The first pass
+# (`_mbp_vu2_kernel!`) evaluates the waveform in Float64 as `_mbp_vu_kernel!` and stores V, R rounded to TG
+# (`_mbp_tg`). The per-walker log-mean-exp over curves (`_mbp_cmv_kernel!`) runs in TC: with
+# ll_plain_k = dd - hh_k / 2 + zr_k the curve-dependent part q_k = ll_k - dd is O(rho^2) and <d|d> (|dd| ~ 7000:
+# Float32 resolution 5e-4 nat) is added in Float64 after the log-sum-exp. One pass each (online max): one exp per
+# curve and per quadrature node instead of two.
+# Rounding of the GEMM inputs: Float32 (`:mixed`), or TF32 (10-bit mantissa, round to nearest even: `:tf32emu`, an
+# emulation of A100 TF32 tensor-core GEMM inputs with Float32 accumulation, for the accuracy gate).
+@inline _mbp_tg(pv, x) = KernelFused._prec_round(pv, x)
+@kernel function _mbp_vu2_kernel!(V, R, KT, @Const(EXT), @Const(F1), @Const(W), @Const(CDr), @Const(CDi), spec, stv,
+                                  ::Val{NF}, ::Val{D}, ::Val{NM}, ::Val{NK}, ::Val{FG}, pv) where {NF,D,NM,NK,FG}
+    w = @index(Group, Linear)
+    lid = @index(Local, Linear)
+    K0 = @localmem Float64 (NF, 1)
+    j = lid
+    while j <= NF
+        @inbounds K0[j, 1] = KT[j, w]
+        j += FG
+    end
+    @synchronize
+    nb = length(F1)
+    ts = @inbounds K0[NF, 1]
+    i = lid
+    while i <= nb
+        f = @inbounds F1[i]
+        r = _mbp_naux(spec) == 0 ? _mbp_modes(spec, K0, 1, f, stv) : _mbp_modes(spec, K0, 1, f, stv, KT, w)
+        H = NK == 0 ? r : r[1]
+        _mbp_vu2_bin!(V, R, H, EXT, w, ts, f, W, CDr, CDi, i, nb, Val(D), Val(NM), pv)
+        i += FG
+    end
+end
+@generated function _mbp_vu2_bin!(V, R, H, EXT, w, ts, f, W, CDr, CDi, i, nb, ::Val{D}, ::Val{NM}, pv) where {D,NM}
+    NE = 2NM + 1
+    ex = Any[:(J = D * nb)]
+    for d in 1:D
+        push!(ex, :(c = _mbp_c(EXT, w, $d, Val($NM))),
+                  :((s, co) = sincos(-2 * pi * f * (@inbounds(EXT[$((d - 1) * NE + NE), w]) - ts))),
+                  :(h = $(foldl((a, k) -> :($a + c[$k] * H[$k]), 2:NM; init=:(c[1] * H[1]))) * Complex(co, s)),
+                  :(z = Complex(@inbounds(CDr[i, $d]), @inbounds(CDi[i, $d])) * h),
+                  :(KernelFused._bstore!(V, $(d - 1) * nb + i, w, _mbp_tg(pv, @inbounds(W[i, $d]) * abs2(h)))),
+                  :(KernelFused._bstore!(R, $(d - 1) * nb + i, w, _mbp_tg(pv, real(z)))),
+                  :(KernelFused._bstore!(R, J + $(d - 1) * nb + i, w, _mbp_tg(pv, -imag(z)))))
+    end
+    Expr(:block, Expr(:meta, :inline), ex..., :(return nothing))
+end
+# ---- `precision = :mixed2`: the first pass in Float32 after the phases ----
+# The spec's `_mbp_modes32` evaluates the co-precessing modes (amplitudes and phases, the angle table) in Float64 and
+# returns the twisted (hp, hc) as ComplexF32 (the Euler angles reduced mod 2 pi in Float64 first; Wigner-d products,
+# e^{i m alpha}, e^{-i m' epsilon} and the 33-term sum in Float32). Here: the time-shift phase -2 pi f (tau - t_shift) in
+# Float64, reduced mod 2 pi, sincos in Float32; the mode factors c, the products and V, U in Float32. Scaling: the
+# detector-d mode factors are multiplied by s_d = 2^k ~ sqrt(median 1/S_d) (in Float64, before the conversion) and the
+# weights stored as W / s_d^2, conj(d) / (S s_d), so every Float32 quantity is O(1) (1/S ~ 1e46 and |h|^2 ~ 1e-46 do
+# not fit in Float32).
+_mbp_has_modes32(spec) = false
+@inline _mbp_rem2pi32(x) = Float32(x - (2 * pi) * round(x / (2 * pi)))
+@kernel function _mbp_vu3_kernel!(V, R, KT, @Const(EXT), @Const(F1), @Const(W32), @Const(CDr32), @Const(CDi32), @Const(SC),
+                                  spec, stv, ::Val{NF}, ::Val{D}, ::Val{NM}, ::Val{FG}) where {NF,D,NM,FG}
+    w = @index(Group, Linear)
+    lid = @index(Local, Linear)
+    K0 = @localmem Float64 (NF, 1)
+    j = lid
+    while j <= NF
+        @inbounds K0[j, 1] = KT[j, w]
+        j += FG
+    end
+    @synchronize
+    nb = length(F1)
+    ts = @inbounds K0[NF, 1]
+    i = lid
+    while i <= nb
+        f = @inbounds F1[i]
+        H = _mbp_modes32(spec, K0, 1, f, stv, KT, w)
+        _mbp_vu3_bin!(V, R, H, EXT, w, ts, f, W32, CDr32, CDi32, SC, i, nb, Val(D), Val(NM))
+        i += FG
+    end
+end
+@generated function _mbp_vu3_bin!(V, R, H, EXT, w, ts, f, W32, CDr32, CDi32, SC, i, nb, ::Val{D}, ::Val{NM}) where {D,NM}
+    NE = 2NM + 1
+    ex = Any[:(J = D * nb)]
+    for d in 1:D
+        push!(ex, :(c = _mbp_c(EXT, w, $d, Val($NM))), :(sd = @inbounds SC[$d]),
+                  :((sn, cs) = sincos(_mbp_rem2pi32(-2 * pi * f * (@inbounds(EXT[$((d - 1) * NE + NE), w]) - ts)))),
+                  :(h = $(foldl((a, k) -> :($a + ComplexF32(c[$k] * sd) * H[$k]), 2:NM;
+                                init=:(ComplexF32(c[1] * sd) * H[1]))) * Complex(cs, sn)),
+                  :(z = Complex(@inbounds(CDr32[i, $d]), @inbounds(CDi32[i, $d])) * h),
+                  :(KernelFused._bstore!(V, $(d - 1) * nb + i, w, @inbounds(W32[i, $d]) * abs2(h))),
+                  :(KernelFused._bstore!(R, $(d - 1) * nb + i, w, real(z))),
+                  :(KernelFused._bstore!(R, J + $(d - 1) * nb + i, w, -imag(z))))
+    end
+    Expr(:block, Expr(:meta, :inline), ex..., :(return nothing))
+end
+# The per-curve log-likelihood parts in parallel: `_mbp_cmv_kernel!` runs one thread per walker over
+# 1000 curves x 64 quadrature nodes -- 4096 threads cannot fill a V100 (latency-bound: 19.4 ms at 1024 walkers, 21.2 at
+# 4096). Thread (c, w) -> QQ[c, w] = q_c (same arithmetic), then one thread per walker takes the log-mean-exp over QQ.
+@kernel function _mbp_cmq_kernel!(QQ, @Const(HH), @Const(ZR), @Const(DL), df, lik_arr, ::Type{TC}) where {TC}
+    c, w = @index(Global, NTuple)
+    @inbounds begin
+        lik = KernelFused._lik_from_array(lik_arr)
+        c4 = TC(4 * df); dL = TC(DL[w])
+        hh = c4 * TC(KernelFused._blk_sum(HH, c, w)); zr = c4 * TC(KernelFused._blk_sum(ZR, c, w))
+        if lik.margdist
+            k = TC(lik.dpow); dlo = TC(lik.dlo); dhi = TC(lik.dhi)
+            lognorm = TC(log((lik.dhi^(lik.dpow + 1) - lik.dlo^(lik.dpow + 1)) / (lik.dpow + 1)))
+            QQ[c, w] = KernelFused._distq_value(hh, zr, dL, dlo, dhi, k, lognorm)
+        else
+            QQ[c, w] = zr - hh / 2
+        end
+    end
+end
+@kernel function _mbp_lse_kernel!(LL, @Const(QQ), dd)
+    w = @index(Global, Linear)
+    @inbounds begin
+        TC = eltype(QQ)
+        nc = size(QQ, 1)
+        m = TC(-Inf); s = zero(TC)
+        for c in 1:nc
+            q = QQ[c, w]
+            if q > m
+                s = s * exp(m - q) + one(TC)
+                m = q
+            else
+                s += exp(q - m)
+            end
+        end
+        lse = Float64(m) + log(Float64(s))
+        LL[w] = ifelse(isfinite(lse), dd + lse - log(Float64(nc)), -Inf)
+    end
+end
+
+# Per walker (one thread): LL = dd + log-mean-exp_k q_k, q_k = distance-marginalized (or plain -hh/2 + zr) part, in TC
+# (`KernelFused._curve_lse`).
+@kernel function _mbp_cmv_kernel!(LL, @Const(HH), @Const(ZR), @Const(DL), dd, df, nc::Int, lik_arr, ::Type{TC}) where {TC}
+    w = @index(Global, Linear)
+    @inbounds begin
+        lik = KernelFused._lik_from_array(lik_arr)
+        m, s = KernelFused._curve_lse(HH, ZR, w, nc, TC(4 * df), TC(DL[w]), lik)
+        lse = Float64(m) + log(Float64(s))
+        LL[w] = ifelse(isfinite(lse), dd + lse - log(Float64(nc)), -Inf)
     end
 end
 
@@ -953,7 +1115,7 @@ end
 _mbp_gemm_nmb(spec) = 0
 _mbp_gemm_modes!(spec, backend, gb, KT, JT, F1, w0, nw, stv, nmv, nkv, grad, gpu) =
     _mbp_gemm_modes_kernel!(backend)(gb.XH, grad ? gb.XHT : nothing, gb.XK, KT, JT, F1, w0, nw, spec, stv, nmv, nkv, gpu;
-                                     ndrange=(length(F1), gb.wc))
+                                     ndrange=(length(F1), min(gb.wc, nw - w0)))
 # L[i, (d - 1)(NM + 2) + (1:NM + 2), w]; MG: calibration-marginalization weights (rows (d - 1) nb + i of AW, BW).
 @kernel function _mbp_gemm_lhs_kernel!(L, XH, @Const(KT), @Const(EXT), @Const(F1), @Const(W), @Const(CDr), @Const(CDi),
                                        w0, nw, nf, ::Val{D}, ::Val{NM}, @Const(AW), @Const(BWr), @Const(BWi),
@@ -1100,6 +1262,32 @@ function _mbp_gemm_buffers(backend, nb, nw, D, NM, NT, NK, vb, bytes, NMB)
             GL = zc(nb, ncl, wc), GM = zc(ncl, nblk * NM, wc), GMv = zc(ncl, NM, wc))
 end
 
+# Buffers of the value-only calibration-marginalization path (see `_mbp_cmv_kernel!`): A = |C|^2 (nc x J), Q = [Re C  Im C]
+# (nc x 2J) rounded to TG; V (J x nw), R = [Re U; -Im U] (2J x nw) stored in nblk bin blocks; HH, ZR (nc x nw x nblk).
+function _mbp_value_bufs(backend, prec::Symbol, CM, J, nc, nwalkers, W, CDr, CDi)
+    TG = prec === :fp64v ? Float64 : Float32
+    TC = prec === :fp64v ? Float64 : Float32
+    pv = Val(prec)
+    nbk = KernelFused._gemm_blocks(TG)              # (blocked accumulation, `KernelFused._blocked_mul!` / `_blk_sum`)
+    al(dims...) = KernelAbstractions.allocate(backend, TG, dims...)
+    up(M) = (d = al(size(M)...); copyto!(d, M); d)
+    C = ComplexF64.(CM)
+    A = up(KernelFused._bpad(_mbp_tg.(Ref(pv), abs2.(C)), nbk))
+    Q = up(KernelFused._bpad(_mbp_tg.(Ref(pv), hcat(real.(C), imag.(C))), nbk))
+    z(dims...) = KernelAbstractions.zeros(backend, TG, dims...)
+    # :mixed2: the scaled Float32 weights (see `_mbp_vu3_kernel!`); s_d a power of two (exact rescaling)
+    Wh = Array(W); D = size(Wh, 2)
+    sc = [(v = sort(filter(>(0), Wh[:, d])); exp2(round(log2(sqrt(v[cld(length(v), 2)]))))) for d in 1:D]
+    if prec === :mixed2
+        W32 = up(Wh ./ permutedims(sc .^ 2)); CDr32 = up(Array(CDr) ./ permutedims(sc)); CDi32 = up(Array(CDi) ./ permutedims(sc))
+    else
+        W32 = z(1, 1); CDr32 = W32; CDi32 = W32
+    end
+    SC = KernelAbstractions.allocate(backend, Float64, D); copyto!(SC, sc)
+    return (; TG, TC, pv, A, Q, VV = z(cld(J, nbk), nwalkers, nbk), RR = z(cld(2J, nbk), nwalkers, nbk),
+            HH = al(nc, nwalkers, nbk), ZR = al(nc, nwalkers, nbk), QQ = al(nc, nwalkers), W32, CDr32, CDi32, SC)
+end
+
 function _mbp_device(spec, backend, nwalkers::Int, a)
     (; NM, NT, NK, NKR, NL, D, W, CDr, CDi, F1, fref, lik, gpu, setup) = a
     cal = get(a, :cal, nothing)
@@ -1114,6 +1302,19 @@ function _mbp_device(spec, backend, nwalkers::Int, a)
     # calibration marginalization (`calmarg`: response curves, ncurves x D nbins): A = |C|^2, B = C on the device
     CM = get(a, :calmarg, nothing)
     MG = CM !== nothing
+    # `precision`: :fp64 (default: every stage as before), or a value-only calibration-marginalization path
+    # (`margll_value!`) with Float64 (:fp64v), Float32 (:mixed) or emulated-TF32 (:tf32emu) curve GEMMs; gradients and
+    # `curve_ll` requests keep the :fp64 path. `subtimers`: optional Vector{Float64} (>= 4) of seconds per margll stage
+    # (first pass, curve GEMMs, log-mean-exp, second pass), synchronized (adds latency: profiling only).
+    prec = Symbol(get(a, :precision, :fp64))
+    prec in (:fp64, :fp64v, :mixed, :mixed2, :tf32emu) ||
+        throw(ArgumentError("precision must be :fp64, :fp64v, :mixed, :mixed2 or :tf32emu, got $prec"))
+    (prec !== :mixed2 || _mbp_has_modes32(spec)) || throw(ArgumentError("precision = :mixed2: IMRPhenomXPHM only"))
+    (prec === :fp64 || MG) || throw(ArgumentError("precision = :$prec: calibration marginalization only (no other value path has it)"))
+    subt = get(a, :subtimers, nothing)
+    stick = Ref(UInt64(0))
+    slap!(k) = subt === nothing || (KernelAbstractions.synchronize(backend); t = time_ns();
+                                    k > 0 && (subt[k] += (t - stick[]) / 1e9); stick[] = t; nothing)
     nb = length(F1); J = D * nb; nc = MG ? size(CM, 1) : 1
     if MG
         size(CM, 2) == J || throw(ArgumentError("calibration curves have $(size(CM, 2)) columns, the data $J bins"))
@@ -1129,10 +1330,18 @@ function _mbp_device(spec, backend, nwalkers::Int, a)
         DLd = KernelAbstractions.allocate(backend, Float64, nwalkers)
         ddtot = sum(a.dd); dfc = a.dfc
         la = KernelFused._lik_array(a.cfg, backend)
-        vu_dev! = _mbp_vu_kernel!(backend, _mbp_fg(spec)); cm_dev! = _mbp_cm_kernel!(backend, 32)
+        vu_dev! = _mbp_vu_kernel!(backend, _mbp_fg(spec)); cm_dev! = _mbp_cm(backend)
     else
         Vd = KernelAbstractions.zeros(backend, Float64, 1, 1); BWr = Vd; BWi = Vd
     end
+    # value-only path buffers (`precision` != :fp64, `margll_value!`): GEMM inputs in TG, the curve log-mean-exp in TC
+    vm = (MG && prec !== :fp64) ? _mbp_value_bufs(backend, prec, CM, J, nc, nwalkers, W, CDr, CDi) : nothing
+    vu2_dev! = _mbp_vu2_kernel!(backend, _mbp_fg(spec)); cmv_dev! = _mbp_cmv_kernel!(backend, 32)
+    vu3_dev! = _mbp_vu3_kernel!(backend, _mbp_fg(spec))
+    cmq_dev! = _mbp_cmq_kernel!(backend, (32, 8)); lse_dev! = _mbp_lse_kernel!(backend, 32)
+    # `GRAVITATIONALWAVEBAYES_MBP_CM_PARALLEL` (default on): the (curve, walker)-parallel log-mean-exp of the value-only
+    # path; false = the walker-serial `_mbp_cmv_kernel!`
+    cmpar = GPU.tuning(:MBP_CM_PARALLEL, true)
     ST = _mbp_setup_type(spec)
     stv = Val(ST)
     nflat = _xhm_flatn(ST)
@@ -1193,16 +1402,17 @@ function _mbp_device(spec, backend, nwalkers::Int, a)
     setup_val! = _mbp_setup_val_kernel!(backend)
     fx = (; fref, fmax = Float64(maximum(Array(F1))))   # (the post-setup stage's frequency range: XPHM 223's table)
     # `posh`: the host (theta, kraw) rows (`setup = :host`), or nothing: POSd already filled on the device
-    function setup!(posh)
+    # `n`: only the first n walkers (the binned closure's compaction of the inactive ones; `setup = :device`)
+    function setup!(posh; n::Int = nwalkers)
         if setup === :device
             posh === nothing || copyto!(POSd, posh)
             for s in 1:_mbp_setup_nstage(spec)
                 if srt
                     setup_rt!(KT, JT, JX, POSd, spec, fref, lik, ntv, nkrv, gpu, Val(s), sgv;
-                              ndrange=(nwalkers, length(sgroups)), workgroupsize=(32, 1))
+                              ndrange=(n, length(sgroups)), workgroupsize=(32, 1))
                 else
                     for js in sgroups
-                        setup_dev!(KT, JT, POSd, spec, fref, lik, ntv, nkrv, gpu, Val(s), Val(js); ndrange=nwalkers,
+                        setup_dev!(KT, JT, POSd, spec, fref, lik, ntv, nkrv, gpu, Val(s), Val(js); ndrange=n,
                                    workgroupsize=32)
                     end
                 end
@@ -1215,18 +1425,18 @@ function _mbp_device(spec, backend, nwalkers::Int, a)
             copyto!(KT, KTh)
             foreach(j -> copyto!(JT[j], JTh[j]), 1:NT)
         end
-        _mbp_post_setup!(spec, backend, KT, JT, nflat, nwalkers, gpu, fx)
+        _mbp_post_setup!(spec, backend, KT, JT, nflat, n, gpu, fx)
         return nothing
     end
     # value-only calls (`setup = :device`; `GRAVITATIONALWAVEBAYES_MBP_SETUP_VALUE`, default on): no tangents
     sval = setup === :device && GPU.tuning(:MBP_SETUP_VALUE, true)
-    function setup_value!(posh)
-        sval || return setup!(posh)
+    function setup_value!(posh; n::Int = nwalkers)
+        sval || return setup!(posh; n)
         posh === nothing || copyto!(POSd, posh)
         for s in 1:_mbp_setup_nstage(spec)
-            setup_val!(KT, POSd, spec, fref, lik, ntv, nkrv, Val(s); ndrange=nwalkers, workgroupsize=32)
+            setup_val!(KT, POSd, spec, fref, lik, ntv, nkrv, Val(s); ndrange=n, workgroupsize=32)
         end
-        _mbp_post_setup_value!(spec, backend, KT, nflat, nwalkers, fx)
+        _mbp_post_setup_value!(spec, backend, KT, nflat, n, fx)
         return nothing
     end
     # `sumsh`: a host array the sums are copied to, or nothing (`setup = :device`: read on the device as `SUMS`)
@@ -1256,16 +1466,46 @@ function _mbp_device(spec, backend, nwalkers::Int, a)
     # on the device as LLM, GDLM), then the second-pass weights a = A' G1 (into Vd), b = B' G2 (into BWr, BWi) for
     # `sums!`. dL: host vector, or a device row (`setup = :device`: the positions' row 5).
     function margll!(llh, gdlh, EXTd, dL)
+        slap!(0)
         vu_dev!(Vd, Ud, KT, EXTd, F1, W, CDr, CDi, spec, stv, Val(nflat + 1), Val(D), Val(NM), Val(NK), Val(FG);
                 ndrange=FG * nwalkers)
+        slap!(1)
         LinearAlgebra.mul!(HHd, Ad, Vd)
         LinearAlgebra.mul!(ZZd, Bd, Ud)
+        slap!(2)
         dL isa Vector ? copyto!(DLd, dL) : (DLd .= dL)
         cm_dev!(LLd, cmA[1], G2d, GDLd, cmA[2], cmA[3], cmA[4], cmA[5], HHd, ZZd, DLd, ddtot, dfc, nc, la; ndrange=nwalkers)
+        slap!(3)
         LinearAlgebra.mul!(Vd, transpose(Ad), cmA[1])
         LinearAlgebra.mul!(Ud, transpose(Bd), G2d)
         BWr .= real.(Ud); BWi .= imag.(Ud)
+        slap!(4)
         llh === nothing || (copyto!(llh, LLd); copyto!(gdlh, GDLd))
+        return nothing
+    end
+    # value only (`precision` != :fp64): LLd = the marginalized log-likelihood (llh: host copy, or nothing)
+    function margll_value!(llh, EXTd, dL)
+        slap!(0)
+        if prec === :mixed2
+            vu3_dev!(vm.VV, vm.RR, KT, EXTd, F1, vm.W32, vm.CDr32, vm.CDi32, vm.SC, spec, stv, Val(nflat + 1), Val(D),
+                     Val(NM), Val(FG); ndrange=FG * nwalkers)
+        else
+            vu2_dev!(vm.VV, vm.RR, KT, EXTd, F1, W, CDr, CDi, spec, stv, Val(nflat + 1), Val(D), Val(NM), Val(NK), Val(FG),
+                     vm.pv; ndrange=FG * nwalkers)
+        end
+        slap!(1)
+        KernelFused._blocked_mul!(vm.HH, vm.A, vm.VV)
+        KernelFused._blocked_mul!(vm.ZR, vm.Q, vm.RR)
+        slap!(2)
+        dL isa Vector ? copyto!(DLd, dL) : (DLd .= dL)
+        if cmpar
+            cmq_dev!(vm.QQ, vm.HH, vm.ZR, DLd, dfc, la, vm.TC; ndrange=(nc, nwalkers))
+            lse_dev!(LLd, vm.QQ, ddtot; ndrange=nwalkers)
+        else
+            cmv_dev!(LLd, vm.HH, vm.ZR, DLd, ddtot, dfc, nc, la, vm.TC; ndrange=nwalkers)
+        end
+        slap!(3)
+        llh === nothing || copyto!(llh, LLd)
         return nothing
     end
     setcal!(calh) = (copyto!(CALd, calh); nothing)
@@ -1277,9 +1517,11 @@ function _mbp_device(spec, backend, nwalkers::Int, a)
     # device arrays of the `setup = :device` per-walker stages: POS (the setup's input rows), SUMS, the node sums GC,
     # the calibration-marginalized LLM, GDLM (placeholders without)
     devs = (; POS=POSd, SUMS=SUMSd, GC=GCd, LLM=MG ? LLd : SUMSd, GDLM=MG ? GDLd : SUMSd)
-    return MG ? (; setup!, setup_value!, sums!, sums_value!, dead=nothing, margll!, curve_ll=cmA[2], devs) :
-           NN > 0 ? (; setup!, setup_value!, sums!, sums_value!, dead=nothing, setcal!, calsums!, devs) :
-                    (; setup!, setup_value!, sums!, sums_value!, dead=nothing, devs)
+    ins = (; KT, JT, stv, nflat, gb)
+    return MG ? (prec === :fp64 ? (; setup!, setup_value!, sums!, sums_value!, dead=nothing, margll!, curve_ll=cmA[2], devs, ins...) :
+                 (; setup!, setup_value!, sums!, sums_value!, dead=nothing, margll!, margll_value!, curve_ll=cmA[2], devs, ins...)) :
+           NN > 0 ? (; setup!, setup_value!, sums!, sums_value!, dead=nothing, setcal!, calsums!, devs, ins...) :
+                    (; setup!, setup_value!, sums!, sums_value!, dead=nothing, devs, ins...)
 end
 
 # The closure (host arrays in and out) for any spec; see `xhm_binparallel_logp_and_grad`. `dev_kw` go to the spec's
@@ -1385,8 +1627,12 @@ function _mbp_logp_and_grad(spec, data, cfg::PEConfig{T}, freqs; backend, nwalke
             @inbounds for w in 1:nwalkers
                 dLh[w] = positions[5, w]
             end
-            dv.margll!(llmh, gdlh, EXTd, dLh)
-            curve_ll === nothing || copyto!(curve_ll, dv.curve_ll)
+            if value_only && curve_ll === nothing && haskey(dv, :margll_value!)
+                dv.margll_value!(llmh, EXTd, dLh)
+            else
+                dv.margll!(llmh, gdlh, EXTd, dLh)
+                curve_ll === nothing || copyto!(curve_ll, dv.curve_ll)
+            end
         end
         if !value_only
             dv.sums!(sumsh, EXTd)
@@ -1490,8 +1736,12 @@ function _mbp_device_closure(spec, backend, dv, g, lik, cal, cfg::PEConfig{T}, b
         end
         lap!(2)
         if MG
-            dv.margll!(nothing, nothing, Fd, view(Xd, 5, :))
-            curve_ll === nothing || copyto!(curve_ll, dv.curve_ll)
+            if value_only && curve_ll === nothing && haskey(dv, :margll_value!)
+                dv.margll_value!(nothing, Fd, view(Xd, 5, :))
+            else
+                dv.margll!(nothing, nothing, Fd, view(Xd, 5, :))
+                curve_ll === nothing || copyto!(curve_ll, dv.curve_ll)
+            end
         end
         if !value_only
             dv.sums!(nothing, Fd)

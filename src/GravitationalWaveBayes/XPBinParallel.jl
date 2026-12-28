@@ -60,21 +60,36 @@ end
             L0=L[1], L1=L[2], L2=L[3], L3=L[4], L4=L[5], L5=L[6], L6=L[7], L7=L[8], L8=L[9], L8L=L[10],
             a1=a1, a2=a2, a3=a3, a4L=a4L, a5=a5, e1=e1, e2=e2, e3=e3, e4L=e4L, e5=e5, aref=aref, eref=eref)
 end
-# Intrinsic setup: the XAS flat coefficients at dL = 1 (`_xas_flat`, read by `_xas_pa_core`) and `_xpbp_prec`.
+# Intrinsic setup: the XAS flat coefficients at dL = 1 (`_xas_flat`, read by `_xas_pa_core`) and `_xpbp_prec`. LAL's
+# IMRPhenomXP (`KernelFused._xp_lal_frame`): the co-precessing (2,2) mode with the PRECESSING final spin
+# (a function of eta, chi1z, chi2z, chi_p: inside theta), and its constant phase phi22 = C(theta) folded into the phase
+# coefficients (H0 -> H0 e^{-i C}: phi5 / alpha0 / beta0 lowered by C eta, as `_xasbp_lal_pc_tc`); LAL's time shift
+# Delta(theta) goes into the stored t_shift. The orbital phase enters through the precession frame only (`_mbp_ext`).
 @inline function _xpbp_setup(mc, q, chi1, chi2, chip, fref)
     m1, m2, _, _ = _eobimr_physical(mc, q, zero(mc), zero(mc))
     mcc, eta = KernelFused._chirp_mass_eta(m1, m2)
-    pc = KernelFused._xas_phi_coeffs(IMRPhenomXAS(), mcc, eta, chi1, chi2)
-    ac = KernelFused._xas_ampl_coeffs(IMRPhenomXAS(), mcc, eta, chi1, chi2, one(mc))
-    return (K=_xas_flat(pc, ac), P=_xpbp_prec(m1, m2, chi1, chi2, chip, fref)), pc
+    T = typeof(mc)
+    fs = GravitationalWaveforms._xas_precessing_final_spin(GravitationalWaveforms._xp_eta_w(T, m1, m2), chi1, chi2, chip)
+    pc = KernelFused._xas_phi_coeffs(IMRPhenomXAS(), mcc, eta, chi1, chi2; final_spin_override = fs)
+    ac = KernelFused._xas_ampl_coeffs(IMRPhenomXAS(), mcc, eta, chi1, chi2, one(mc); final_spin_override = fs)
+    delta = KernelFused._xas_hybrid_time_shift(eta, chi1, chi2; final_spin_override = fs) *
+            (pc.M * pc.GMsun_over_c3) / (2 * T(pi))
+    C = KernelFused._xas_phi_scalar(pc, T(fref)) - 2 * T(pi) * T(fref) * delta + 7 * T(pi) / 4
+    sC = C * pc.eta
+    p = pc.phi_ins; b = pc.phi_int; c = pc.phi_mrd
+    pcC = merge(pc, (phi_ins = merge(p, (phi5 = p.phi5 - sC / p.phiN,)),
+                     phi_int = merge(b, (alpha0 = b.alpha0 - sC,)),
+                     phi_mrd = merge(c, (beta0 = c.beta0 - sC,))))
+    return (K=_xas_flat(pcC, ac), P=_xpbp_prec(m1, m2, chi1, chi2, chip, fref)), pc, delta
 end
 _mbp_setup_type(::_XPSpec) = typeof(_xpbp_setup(30.0, 0.8, 0.1, 0.1, 0.3, 20.0)[1])
 
 @inline function _mbp_setup_store!(::_XPSpec, KT, w, mc, q, chi1, chi2, chip, kr, fref, lik)
-    st, pc = _xpbp_setup(mc, q, chi1, chi2, chip, fref)
+    st, pc, delta = _xpbp_setup(mc, q, chi1, chi2, chip, fref)
     v = _xhm_flatten(st)
     _xasbp_store_col!(KT, w, v, 0)
-    @inbounds KT[length(v) + 1, w] = KernelFused._xas_time_shift(pc, lik)
+    # tau = t_c - t_shift: LAL's t_c + Delta (with time_ref_frequency the sampled time is physical: no Delta)
+    @inbounds KT[length(v) + 1, w] = KernelFused._xas_time_shift(pc, lik) - ifelse(lik.fref > 0, zero(delta), delta)
     return nothing
 end
 
@@ -136,7 +151,7 @@ end
     yc = (Yp2 - Ym2, -Yp1 - Ym1, zero(T), -Ym1 - Yp1, Ym2 - Yp2)
     z2 = 2 * st.zeta_polarization
     cz = cos(z2); sz = sin(z2)
-    pa = -phase - 2 * st.epsilon0
+    pa = -2 * st.epsilon0          # (LAL's XP: the (2,2) constant phase is in H0, `_xpbp_setup`; phase enters via st)
     pre = Complex(cos(pa), sin(pa)) / dL
     Ea = Complex(cos(st.alpha0), sin(st.alpha0))
     Ea2 = Ea * Ea

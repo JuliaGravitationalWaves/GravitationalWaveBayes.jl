@@ -1,11 +1,13 @@
 module Priors
 
-export isotropic_spins!, isotropic_spins_pullback!, prior_support_vec
-export GWPrior, prior_logpdf!, prior_logpdf_and_grad!, prior_bounds, sample_prior, prior_log_normalizer,
-       GaussianPriorMixture, KDEPriorMixture, local_kde_covariances, sample_reference, reference_logpdf_and_grad!
+export isotropic_spins!, isotropic_spins_pullback!, prior_support_vec, chi_eff_coords!, chi_eff_coords_inverse!, chi_eff_coords_logjac!
+export GWPrior, prior_logpdf!, prior_logpdf_and_grad!, prior_bounds, sample_prior, sample_prior_rows!, prior_log_normalizer,
+       GaussianPriorMixture, KDEPriorMixture, local_kde_covariances, sample_reference, reference_logpdf!, reference_logpdf_and_grad!, kde_logpdf_device
 
 using Random
 using LinearAlgebra: cholesky, Symmetric, LowerTriangular
+using KernelAbstractions
+using StaticArrays: MVector
 
 # ------------------------------------------------------------------------------------------------
 # Configurable priors over the 11-row aligned-spin SAMPLED space
@@ -124,6 +126,91 @@ function isotropic_spins_pullback!(g::AbstractMatrix, pos::AbstractMatrix, amax)
     return g
 end
 
+# ------------------------------------------------------------------------------------------------
+# chi_eff sampler coordinate (`sampler.smc_chi_eff_reparam`): on top of the LVK isotropic spin map of a
+# precessing (>= 15-row) prior, row 3 holds u = chi_eff = (chi1z + q chi2z) / (1 + q) instead of y1z, where
+# chi_iz = amax_i |y_i|^2 y_iz (`isotropic_spins!`). All other rows are unchanged. At fixed other rows the map
+# y1z -> u is strictly increasing (du/dy1z = amax1 (3 y1z^2 + rho1^2) / (1 + q) >= 0, rho1^2 = y1x^2 + y1y^2), so the
+# inverse is the unique real root of the monotone cubic amax1 (y1z^2 + rho1^2) y1z = (1 + q) u - q chi2z.
+# Prior density in u: log p_u = log p_y + log|dy1z/du| = log p_y + log(1 + q) - log(amax1 (3 y1z^2 + rho1^2)).
+# The Jacobian diverges where y1z = rho1 = 0 (|y1| = 0): an integrable singularity (the push-forward of a finite
+# measure; probability zero for any continuous proposal); `chi_eff_coords_logjac!` floors the denominator at
+# floatmin, so it stays finite (~ +708) there.
+# ------------------------------------------------------------------------------------------------
+
+# the real root of y^3 + r y = s (r >= 0: monotone, one real root), Cardano in a cancellation-free form + Newton polish
+function _monotone_cubic_root(r::T, s::T) where {T<:Real}
+    (isfinite(r) && isfinite(s)) || return T(NaN)
+    iszero(s) && return zero(T)
+    as = abs(s); p = max(r, zero(T)) / 3
+    D = sqrt((as / 2)^2 + p^3)
+    A = cbrt(as / 2 + D)              # A^3 - B^3 = |s|, A B = p
+    B = p / A
+    y = as / (A * A + p + B * B)      # = A - B without cancellation
+    for _ in 1:2
+        fp = 3 * y * y + r
+        fp > 0 && (y -= (y * y * y + r * y - as) / fp)
+    end
+    return copysign(y, s)
+end
+
+"""
+    chi_eff_coords!(out, pos, amax) -> out
+
+The chi_eff sampler coordinates of sampled (y) positions of a precessing (>= 15-row) model with the LVK isotropic
+spin map: `out = pos` with row 3 = chi_eff = (chi1z + q chi2z) / (1 + q), chi_iz = amax_i |y_i|^2 y_iz. `out` may
+alias `pos`. Inverse: [`chi_eff_coords_inverse!`](@ref).
+"""
+function chi_eff_coords!(out::AbstractMatrix, pos::AbstractMatrix, amax)
+    size(pos, 1) >= 15 || throw(ArgumentError("chi_eff coordinates: precessing (>= 15-row) positions only"))
+    out === pos || (out .= pos)
+    a1, a2 = _amax(amax, 1), _amax(amax, 2)
+    @inbounds for w in axes(pos, 2)
+        q = pos[2, w]
+        c1 = a1 * (pos[12, w]^2 + pos[13, w]^2 + pos[3, w]^2) * pos[3, w]
+        c2 = a2 * (pos[14, w]^2 + pos[15, w]^2 + pos[4, w]^2) * pos[4, w]
+        out[3, w] = (c1 + q * c2) / (1 + q)
+    end
+    return out
+end
+
+"""
+    chi_eff_coords_inverse!(out, pos, amax) -> out
+
+Sampled (y) positions from chi_eff sampler coordinates (`chi_eff_coords!`): row 3 = the unique real y1z with
+amax1 (y1z^2 + rho1^2) y1z = (1 + q) u - q chi2z. Defined (finite) for any finite input; the result can lie outside
+the unit ball (|y1| > 1), where the prior is zero. `out` may alias `pos`.
+"""
+function chi_eff_coords_inverse!(out::AbstractMatrix, pos::AbstractMatrix, amax)
+    size(pos, 1) >= 15 || throw(ArgumentError("chi_eff coordinates: precessing (>= 15-row) positions only"))
+    out === pos || (out .= pos)
+    a1, a2 = _amax(amax, 1), _amax(amax, 2)
+    @inbounds for w in axes(pos, 2)
+        q = pos[2, w]
+        c2 = a2 * (pos[14, w]^2 + pos[15, w]^2 + pos[4, w]^2) * pos[4, w]
+        c1 = (1 + q) * pos[3, w] - q * c2
+        out[3, w] = _monotone_cubic_root(pos[12, w]^2 + pos[13, w]^2, c1 / a1)
+    end
+    return out
+end
+
+"""
+    chi_eff_coords_logjac!(lj, ypos, amax) -> lj
+
+log |d y1z / d u| at sampled (y) positions: log(1 + q) - log(amax1 (3 y1z^2 + rho1^2)), the term that turns the
+y-space prior density into the chi_eff-coordinate one (log p_u = log p_y + lj). The denominator is floored at
+floatmin (the integrable singularity at |y1| = 0); `-Inf` for q <= -1 (outside any prior).
+"""
+function chi_eff_coords_logjac!(lj::AbstractVector{T}, ypos::AbstractMatrix, amax) where {T}
+    a1 = _amax(amax, 1)
+    @inbounds for w in axes(ypos, 2)
+        q = ypos[2, w]
+        den = a1 * (3 * ypos[3, w]^2 + ypos[12, w]^2 + ypos[13, w]^2)
+        lj[w] = (1 + q > 0 && isfinite(den)) ? log1p(q) - log(max(T(den), floatmin(T))) : T(-Inf)
+    end
+    return lj
+end
+
 const ROW_NAMES = ("mc", "q", "chi1", "chi2", "dL", "t_c", "phase", "ra", "sin_dec", "cos_theta_jn", "psi",
                    "chi1x", "chi1y", "chi2x", "chi2y")
 const PERIODIC_ROWS = (7, 8, 11)
@@ -148,6 +235,8 @@ struct GWPrior{T}
     m2::NTuple{2,T}           # (0, Inf) = none
 end
 nrows(prior::GWPrior) = length(prior.lo)
+# The calibration rows (standard normal): after the 15 rows.
+@inline _cal_rows(prior::GWPrior) = 16:nrows(prior)
 
 const _DEFAULT_BOUNDS = Dict(
     "mc" => (10.0, 80.0), "q" => (0.125, 1.0), "chi1" => (-1.0, 1.0), "chi2" => (-1.0, 1.0),
@@ -239,7 +328,7 @@ end
         mc = positions[1, w]; q = positions[2, w]
         lp += log(mc) + T(0.4) * log1p(q) - T(1.2) * log(q)
     end
-    @inbounds for r in 16:nrows(prior)
+    @inbounds for r in _cal_rows(prior)
         lp -= positions[r, w]^2 / 2
     end
     return lp
@@ -278,7 +367,7 @@ function prior_logpdf_and_grad!(lp::AbstractVector{T}, grad::AbstractMatrix{T}, 
             grad[1, w] += 1 / mc
             grad[2, w] += T(0.4) / (1 + q) - T(1.2) / q
         end
-        @inbounds for r in 16:nrows(prior)
+        @inbounds for r in _cal_rows(prior)
             grad[r, w] -= positions[r, w]
         end
     end
@@ -298,7 +387,7 @@ function sample_prior(rng::AbstractRNG, prior::GWPrior{T}, n::Int) where {T}
         for r in 1:nr
             out[r, w] = lo[r] + (hi[r] - lo[r]) * rand(rng, T)
         end
-        for r in 16:nr                               # calibration rows: standard normal inside the box
+        for r in _cal_rows(prior)                    # calibration rows: standard normal inside the box
             z = randn(rng, T)
             while abs(z) > hi[r]; z = randn(rng, T); end
             out[r, w] = z
@@ -337,6 +426,39 @@ function sample_prior(rng::AbstractRNG, prior::GWPrior{T}, n::Int) where {T}
         end
     end
     return out
+end
+
+
+"""
+    sample_prior_rows!(positions, prior, rows, rng) -> positions
+
+Overwrite `rows` of every column with exact draws from their prior marginals. Only rows whose prior factor is
+independent of every other row: d_L (5, uniform or volume), t_c (6), the angles (7-11) and calibration
+rows -- not the masses (coupled by the mass prior / cuts) nor the spin-ball rows. With a likelihood that does not read
+these rows (e.g. d_L under distance marginalization) this is the exact Gibbs update of `prior * L^beta` (SMC
+`prior_rows`).
+"""
+function sample_prior_rows!(positions::AbstractMatrix{T}, prior::GWPrior{T}, rows, rng::AbstractRNG) where {T}
+    nr = nrows(prior)
+    lo, hi = prior.lo, prior.hi
+    spin = nr >= 15 ? (3, 4, 12, 13, 14, 15) : ()
+    for r in rows
+        (r in (1, 2) || r in spin || !(1 <= r <= nr)) &&
+            throw(ArgumentError("sample_prior_rows!: row $r is not an independent prior factor"))
+    end
+    cal = _cal_rows(prior)
+    @inbounds for w in axes(positions, 2), r in rows
+        if r == 5 && prior.distance === :volume
+            positions[5, w] = cbrt(lo[5]^3 + rand(rng, T) * (hi[5]^3 - lo[5]^3))
+        elseif r in cal
+            z = randn(rng, T)
+            while abs(z) > hi[r]; z = randn(rng, T); end
+            positions[r, w] = z
+        else
+            positions[r, w] = lo[r] + (hi[r] - lo[r]) * rand(rng, T)
+        end
+    end
+    return positions
 end
 
 
@@ -399,7 +521,7 @@ function _log_marginal_normalizer(prior::GWPrior{T}, rows) where {T}
         throw(ArgumentError("a GWPrior marginal needs both or neither of mc / q (masses = :components or a mass cut)"))
     for r in rows
         (r == 1 || r == 2) && mjoint && continue
-        r > 15 && (c += log(sqrt(2 * T(pi))); continue)    # calibration rows: unit normal (box mass ~1)
+        r in _cal_rows(prior) && (c += log(sqrt(2 * T(pi))); continue)    # calibration rows: unit normal (box mass ~1)
         c += (r == 5 && prior.distance === :volume) ? log((hi[5]^3 - lo[5]^3) / 3) : log(hi[r] - lo[r])
     end
     (mjoint && 1 in rows) && (c += _log_mass_normalizer(prior))
@@ -529,6 +651,14 @@ function reference_logpdf_and_grad!(lq::AbstractVector{T}, grad::AbstractMatrix{
     return lq
 end
 
+
+"""
+    reference_logpdf!(lq, ref, positions)
+
+[`reference_logpdf_and_grad!`](@ref)'s `lq` without the gradient: the same values, what the gradient-free SMC moves need.
+"""
+reference_logpdf!(lq::AbstractVector{T}, ref::GaussianPriorMixture{T}, positions::AbstractMatrix{T}) where {T} =
+    reference_logpdf_and_grad!(lq, zeros(T, size(positions)), ref, positions)
 
 """
     KDEPriorMixture(prior, rows, centers, cov; alpha=0.1, rng, nmc=4000)
@@ -665,13 +795,23 @@ function sample_reference(rng::AbstractRNG, ref::KDEPriorMixture{T}, n::Int) whe
     return out
 end
 
-function reference_logpdf_and_grad!(lq::AbstractVector{T}, grad::AbstractMatrix{T}, ref::KDEPriorMixture{T},
-                                    positions::AbstractMatrix{T}) where {T}
+reference_logpdf!(lq::AbstractVector{T}, ref::KDEPriorMixture{T}, positions::AbstractMatrix{T}) where {T} =
+    _kde_logpdf!(lq, nothing, ref, positions)
+reference_logpdf_and_grad!(lq::AbstractVector{T}, grad::AbstractMatrix{T}, ref::KDEPriorMixture{T}, positions::AbstractMatrix{T}) where {T} =
+    _kde_logpdf!(lq, grad, ref, positions)
+# `grad === nothing`: the value only, the same operations (bitwise the same `lq`)
+function _kde_logpdf!(lq::AbstractVector{T}, grad::Union{Nothing,AbstractMatrix{T}}, ref::KDEPriorMixture{T},
+                      positions::AbstractMatrix{T}) where {T}
     k, K = size(ref.centers)
     nw = size(positions, 2)
+    nw == 0 && return lq
     lp = Vector{T}(undef, nw)
-    fill!(grad, zero(T))
-    prior_logpdf_and_grad!(lp, grad, ref.prior, positions)
+    if grad === nothing
+        prior_logpdf!(lp, ref.prior, positions)
+    else
+        fill!(grad, zero(T))
+        prior_logpdf_and_grad!(lp, grad, ref.prior, positions)
+    end
     # Threaded over walkers (independent; per-task buffers), triangular solves as plain loops: 2 K small solves per walker
     # are the SMC's per-gradient-call host cost with thousands of particles (0.6 s per call at 4096 x 400
     # kernels with BLAS trsv per kernel, which also contends across threads).
@@ -689,6 +829,20 @@ function reference_logpdf_and_grad!(lq::AbstractVector{T}, grad::AbstractMatrix{
         end
     end
     return lq
+end
+
+# log q0 of one column (and its KDE component's share) from the log prior `lp` (finite) and the log of the kernel average
+function _kde_mix(ref::KDEPriorMixture{T}, positions, w, lp, lkde) where {T}
+    lprior = lp - ref.log_prior_norm
+    lrows_un = zero(T)
+    if ref.prior.masses === :components && 1 in ref.rows
+        mc = positions[1, w]; q = positions[2, w]
+        lrows_un = log(mc) + T(0.4) * log1p(q) - T(1.2) * log(q)
+    end
+    a = log(ref.alpha) + lprior
+    b = log1p(-ref.alpha) + lkde + lprior - (lrows_un - ref.log_rows_norm)
+    mm = max(a, b)
+    return mm + log(exp(a - mm) + exp(b - mm)), b
 end
 
 function _kde_walker_logpdf_and_grad!(lq, grad, ref::KDEPriorMixture{T}, positions, lp, w, lk, U, d, gk, tmp) where {T}
@@ -720,17 +874,13 @@ function _kde_walker_logpdf_and_grad!(lq, grad, ref::KDEPriorMixture{T}, positio
         s += exp(lk[j] - m)
     end
     lkde = m + log(s) - log(T(K))
-    lprior = lp[w] - ref.log_prior_norm
-    lrows_un = zero(T); dmc = zero(T); dq = zero(T)
+    lq[w], b = _kde_mix(ref, positions, w, lp[w], lkde)
+    grad === nothing && return nothing
+    dmc = zero(T); dq = zero(T)
     if ref.prior.masses === :components && 1 in ref.rows
         mc = positions[1, w]; q = positions[2, w]
-        lrows_un = log(mc) + T(0.4) * log1p(q) - T(1.2) * log(q)
         dmc = 1 / mc; dq = T(0.4) / (1 + q) - T(1.2) / q
     end
-    a = log(ref.alpha) + lprior
-    b = log1p(-ref.alpha) + lkde + lprior - (lrows_un - ref.log_rows_norm)
-    mm = max(a, b)
-    lq[w] = mm + log(exp(a - mm) + exp(b - mm))
     rb = exp(b - lq[w])
     # d log KDE = sum_j resp_j * (-(L_j L_j')^-1 d_j) = -sum_j resp_j L_j'^-1 u_j
     fill!(gk, zero(T))
@@ -791,6 +941,64 @@ function local_kde_covariances(X::AbstractMatrix{T}, centers_idx::AbstractVector
         out[:, :, j] .= T(h)^2 .* (E * E') ./ (k - 1) .+ T(floor)^2 .* G
     end
     return out
+end
+
+
+# log(1/K sum_j N(x; c_j, L_j L_j') / in-box mass) of one column: whitening and a running log-sum-exp over the kernels
+@kernel function _kde_kernel!(out, @Const(X), @Const(C), @Const(L), @Const(lkn), @Const(period), ::Val{k}) where {k}
+    w = @index(Global)
+    T = eltype(out)
+    u = MVector{k,T}(undef)
+    m = T(-Inf); s = zero(T)
+    @inbounds for j in axes(C, 2)
+        ss = zero(T)
+        for i in 1:k
+            acc = X[i, w] - C[i, j]
+            p = period[i]
+            p > 0 && (acc -= p * round(acc / p))
+            for l in 1:i-1
+                acc -= L[i, l, j] * u[l]
+            end
+            ui = acc / L[i, i, j]
+            u[i] = ui
+            ss += ui * ui
+        end
+        lk = -ss / 2 - lkn[j]
+        if lk > m
+            s = s * exp(m - lk) + one(T)
+            m = lk
+        else
+            s += exp(lk - m)
+        end
+    end
+    @inbounds out[w] = m + log(s / T(size(C, 2)))
+end
+
+"""
+    kde_logpdf_device(ref::KDEPriorMixture, todev) -> logq!(lq, positions)
+
+[`reference_logpdf!`](@ref) with the sum over the kernels on the device (`todev(::Array)`, e.g.
+`GravitationalWaveBayes.GPU.to_device`); host arrays in and out, any number of columns, equal to the host's values to rounding.
+The prior's part stays on the host (a few operations per column).
+"""
+function kde_logpdf_device(ref::KDEPriorMixture{T}, todev) where {T}
+    k = length(ref.rows)
+    C = todev(ref.centers); L = todev(ref.L); lkn = todev(ref.log_kernel_norm); per = todev(ref.period)
+    kern! = _kde_kernel!(KernelAbstractions.get_backend(C))
+    return function (lq, positions)
+        n = size(positions, 2)
+        n == 0 && return lq
+        lp = Vector{T}(undef, n)
+        prior_logpdf!(lp, ref.prior, positions)
+        out = todev(zeros(T, n))
+        kern!(out, todev(Matrix{T}(positions[ref.rows, :])), C, L, lkn, per, Val(k); ndrange=n)
+        KernelAbstractions.synchronize(KernelAbstractions.get_backend(out))
+        lkde = Array(out)
+        for w in 1:n
+            lq[w] = isfinite(lp[w]) ? _kde_mix(ref, positions, w, lp[w], lkde[w])[1] : T(-Inf)
+        end
+        return lq
+    end
 end
 
 end

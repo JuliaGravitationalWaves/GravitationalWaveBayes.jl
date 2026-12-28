@@ -336,9 +336,15 @@ function _sampled_space_bounds(::Type{T}, nrows::Int) where {T}
 end
 
 # Bounds matching a configurable `Priors.GWPrior`'s support (same reflect/wrap split as above).
-function _sampled_space_bounds(prior::GWPrior{T}) where {T}
+# `spin_balls = true`: a 15-row prior's spin balls |(chi_ix, chi_iy, chi_iz)| <= spin_max[i] become
+# spherical NUTS walls (reflected, `NUTSCore._billiard_drift!`) instead of only the prior's -Inf (a divergence).
+function _sampled_space_bounds(prior::GWPrior{T}; spin_balls::Bool=false) where {T}
     lo, hi, periodic = prior_bounds(prior)
-    return NUTSBounds(lo, hi; periodic=periodic)
+    balls = Tuple{Int,Int,Int,T}[]
+    if spin_balls && length(lo) >= 15
+        push!(balls, (12, 13, 3, prior.spin_max[1]), (14, 15, 4, prior.spin_max[2]))
+    end
+    return NUTSBounds(lo, hi; periodic=periodic, balls=balls)
 end
 
 """
@@ -467,7 +473,7 @@ _eval_ll!(ll::AbstractVector{T}, physical::AbstractMatrix{T}, freqs::AbstractVec
         backend=KernelAbstractions.get_backend(physical), model=model))
 
 # Summary data of `build_xas_relative_binning` (XAS relative binning with the likelihood options).
-const XASRelBin = NamedTuple{(:edges, :href, :A0, :A1, :B0, :B1, :dd, :dets, :gmst, :geo, :tref,
+const XASRelBin = NamedTuple{(:edges, :href, :A0, :A1, :B0, :B1, :dd, :dets, :gmst, :geo, :tref, :fref0,
                               :reference, :nbins)}
 const XHMRelBin = NamedTuple{(:edges, :href, :A0, :A1, :B0, :B1, :dd, :dets, :gmst, :geo, :tref,
                               :reference, :nbins, :fref0, :C0, :C1)}
@@ -1270,6 +1276,8 @@ function build_xas_relative_binning(data, cfg::PEConfig, sampled_ref::AbstractVe
     tref = geo ? cfg.time_reference : 0
     geoms = Tuple(geometry(d.detector) for d in dets)
     dt_ref = tref > 0 ? time_delay_from_geocenter_gmst(geoms[tref], ra, dec, g) : 0.0
+    fref0 = Float64(dets[1].freqs[1])
+    t_c, phase = KernelFused._xas_lal_frame(pc, eta, chi1, chi2, t_c, phase, fref0, lik)   # LAL's t_c / phase -> kernel frame
     t_c -= KernelFused._xas_time_shift(pc, lik)
     pfac = 0.5 * (1 + cos(th)^2); cfac = cos(th)
     edges_t = Vector{Float64}[]; href_t = Vector{ComplexF64}[]; A0_t = Vector{ComplexF64}[]; A1_t = Vector{ComplexF64}[]
@@ -1300,7 +1308,7 @@ function build_xas_relative_binning(data, cfg::PEConfig, sampled_ref::AbstractVe
     end
     n = length(dets)
     return (edges=Tuple(edges_t), href=Tuple(href_t), A0=Tuple(A0_t), A1=Tuple(A1_t), B0=Tuple(B0_t), B1=Tuple(B1_t),
-            dd=Tuple(dd_t), dets=geoms, gmst=g, geo=geo, tref=tref,
+            dd=Tuple(dd_t), dets=geoms, gmst=g, geo=geo, tref=tref, fref0=fref0,
             reference=copy(x), nbins=Tuple(length(e) - 1 for e in edges_t))
 end
 
@@ -1837,7 +1845,11 @@ _data_to_device(d::AbstractVector{<:LikelihoodData}) = [_data_to_device(x) for x
 function gw_logp_and_grad_gpu_staged(data::DetectorData, cfg::PEConfig{T}, freqs::AbstractVector{T};
                                       model=IMRPhenomD(), nparams::Int, nwalkers::Int,
                                       relative_binning=nothing, calibration=nothing, calmarg=nothing, box=nothing,
-                                      timers=nothing) where {T}
+                                      timers=nothing, precision::Symbol=:fp64, subtimers=nothing) where {T}
+    # precision: the value-only calibration-marginalization path of the IMRPhenomXPHM device closure
+    # (`_mbp_device`: :fp64 default, :fp64v, :mixed, :tf32emu); subtimers: its per-stage seconds
+    (precision === :fp64 || (model isa IMRPhenomXPHM && calmarg !== nothing)) ||
+        throw(ArgumentError("precision = :$precision: IMRPhenomXPHM with calibration marginalization only"))
     # calmarg: response curves (`calibration_curves(...).C`) for calibration MARGINALIZATION (SEOBNRv5PHM only); with
     # `calibration` (sampled) and neither (omitted) the three bilby modes
     (calmarg === nothing || model isa Union{SEOBNRv5PHM,IMRPhenomXPHM}) ||
@@ -1889,7 +1901,8 @@ function gw_logp_and_grad_gpu_staged(data::DetectorData, cfg::PEConfig{T}, freqs
         # stack overflowed CUDA's local-memory reservation, "Out of GPU memory" at launch on a V100)
         return xphm_binparallel_logp_and_grad(data, cfg, freqs; model=model, backend=backend, nwalkers=nwalkers,
                                               setup=:device, calibration=calibration,
-                                              calmarg=calmarg, bkw...)
+                                              calmarg=calmarg, bkw..., precision,
+                                              (subtimers === nothing ? (;) : (; subtimers))...)
     end
     # SEOBNRv5HM (dense, one shared frequency grid): the mode-sum path on the SEOBNRv5HM device tables
     # (`SEOBNRHMBinParallel.jl`).
@@ -2468,6 +2481,11 @@ end
 # Phase reconstruction for phase-marginalized runs (`PEConfig.marginalize_phase = true`).
 # ------------------------------------------------------------------------------------------------
 
+# How the sampled phase enters the dominant-mode likelihoods: as e^{-i m phase}. m = 2 for the models in LAL's time /
+# phase convention, where the phase row is LAL's orbital phiRef (IMRPhenomXAS / IMRPhenomD, `KernelFused._xas_lal_frame`
+# / `_pd_lal_frame`); m = 1 for the rest (the row is the overall waveform phase).
+_phase_multiplicity(model) = model isa Union{IMRPhenomXAS,IMRPhenomD} ? 2 : 1
+
 # Best & Fisher (1979) von Mises sampler, valid for every kappa >= 0.
 function _rand_von_mises(rng::AbstractRNG, mu::T, kappa::T) where {T}
     kappa < T(1e-8) && return mod(mu + 2 * T(pi) * rand(rng, T) - T(pi), 2 * T(pi))
@@ -2515,9 +2533,9 @@ function reconstruct_marginalized!(positions::AbstractMatrix{T}, data::DetectorD
         cfg.marginalize_phase && throw(ArgumentError("calibration marginalization: no phase marginalization"))
         return _calmarg_reconstruct_distance!(positions, cfg, curve_loglik, curves; rng, ngrid)
     end
-    ((model isa SEOBNRv5PHM && (cfg.time_ref_frequency > 0 || cfg.phase_ref_frequency > 0) ||
+    ((model isa SEOBNRv5PHM && KernelFused.phm_device_only(cfg) ||
       model isa IMRPhenomXHM && cfg.phase_ref_frequency > 0) && loglik === nothing) &&
-        throw(ArgumentError("reconstruct_marginalized!: SEOBNRv5PHM with time_ref_frequency / phase_ref_frequency needs " *
+        throw(ArgumentError("reconstruct_marginalized!: SEOBNRv5PHM with time_ref / phase_ref / waveform_start frequency needs " *
                             "`loglik` (the device likelihood); the CPU path does not implement them"))
     nbase = model isa _Prec15 ? 15 : 11            # (+ calibration rows when the supplied `loglik` takes them)
     (size(positions, 1) == nbase || (loglik !== nothing && size(positions, 1) > nbase)) ||
@@ -2573,10 +2591,13 @@ function reconstruct_marginalized!(positions::AbstractMatrix{T}, data::DetectorD
         end
         return positions
     end
+    # logL(phase) = c + zr cos(m phase) + zi sin(m phase): m = 2 for the models in LAL's convention (the orbital phase
+    # enters the (2,2) mode doubled, `_phase_multiplicity`), probed at m phase = 0, pi/2, pi, 3 pi/2
+    mph = _phase_multiplicity(model)
     ll = ntuple(_ -> zeros(T, n), 5)
     for k in 1:5
         trial .= positions
-        trial[7, :] .= k == 5 ? zero(T) : (k - 1) * T(pi) / 2
+        trial[7, :] .= k == 5 ? zero(T) : (k - 1) * T(pi) / (2 * mph)
         k == 5 && (trial[5, :] .*= 2)
         _reparam_to_physical!(physical, trial)
         _eval_ll!(ll[k], physical, freqs, plain, data, model, nothing)
@@ -2591,8 +2612,8 @@ function reconstruct_marginalized!(positions::AbstractMatrix{T}, data::DetectorD
         absz = sqrt(zr^2 + zi^2)
         dL0 = positions[5, w]
         if cfg.marginalize_distance
-            # Re(z0 e^{-i phase}) at the walker's own phase when the phase itself was sampled
-            ph = positions[7, w]
+            # Re(z0 e^{-i m phase}) at the walker's own phase when the phase itself was sampled
+            ph = mph * positions[7, w]
             zeff = zr * cos(ph) + zi * sin(ph)
             for g in eachindex(grid)
                 u = dL0 / grid[g]
@@ -2608,8 +2629,10 @@ function reconstruct_marginalized!(positions::AbstractMatrix{T}, data::DetectorD
         end
         if cfg.marginalize_phase
             u = dL0 / positions[5, w]
-            # Re(z0 u e^{-i phase}) = |z0| u cos(phase - arg z0)
-            positions[7, w] = _rand_von_mises(rng, atan(zi, zr), absz * u)
+            # Re(z0 u e^{-i m phase}) = |z0| u cos(m phase - arg z0): draw m phase, then one of its m preimages
+            th = _rand_von_mises(rng, atan(zi, zr), absz * u)
+            # (m = 1: unchanged, no extra random draw)
+            positions[7, w] = mph == 1 ? th : mod((th + 2 * T(pi) * rand(rng, 0:mph-1)) / mph, 2 * T(pi))
         end
     end
     return positions

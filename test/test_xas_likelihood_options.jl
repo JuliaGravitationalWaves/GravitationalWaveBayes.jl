@@ -3,7 +3,7 @@ using Random
 using GravitationalWaveBayes
 using GravitationalWaveforms: IMRPhenomXAS, Ampl, Phi
 using GravitationalWaveData: H1, L1, gmst, geometry, time_delay_from_geocenter_gmst
-using GravitationalWaveforms: GMsun_over_c3, _xas_phi_coeffs
+using GravitationalWaveforms: GMsun_over_c3, _xas_phi_coeffs, _xas_hybrid_time_shift
 
 const BNx = GravitationalWaveBayes.BatchedNUTS
 const KFx = GravitationalWaveBayes.KernelFused
@@ -20,14 +20,19 @@ const TRUTHx = (36.0, 29.0, 0.1, -0.1, 0.4, 0.004, 1.3, 1.2, -0.4, 0.7, 0.6)
 const OTHERx = (36.5, 29.2, 0.05, -0.05, 0.42, 0.0045, 0.55, 1.25, -0.35, 1.05, 0.65)
 
 # Independent host-side strain from the array API, in the kernel convention (see KernelFused
-# `_PHASE_CONVENTION`: XAS family, h = combo A exp(i (Phi - 2 pi f t - phiRef)) via Phi's t0/phiRef).
+# `_PHASE_CONVENTION`: XAS family, h = combo A exp(i (Phi - 2 pi f t - phiRef)) via Phi's t0/phiRef), with (t_c, phase)
+# LAL's (`KernelFused._xas_lal_frame`): t -> t + Delta (LAL's hybrid time shift), phiRef = Phi(f_ref) -
+# 2 pi f_ref Delta + 3 pi/4 - 2 phase at f_ref = freqs[1].
 function _xas_strain(freqs, det, phys; geocentric = false)
     m1, m2, chi1, chi2, dL, t_c, phase, ra, dec, theta_jn, psi = phys
     mc, eta = KFx._chirp_mass_eta(m1, m2)
     g = gmst(GPSx)
-    t = geocentric ? t_c + time_delay_from_geocenter_gmst(det, ra, dec, g) : t_c
-    phiRef, combo = KFx._extrinsic_setup_phase_only(phase, ra, dec, theta_jn, psi, geometry(det), g)
     M_sec = mc / eta^0.6 * GMsun_over_c3
+    delta = _xas_hybrid_time_shift(eta, chi1, chi2) * M_sec / 2pi
+    t_c += delta
+    t = geocentric ? t_c + time_delay_from_geocenter_gmst(det, ra, dec, g) : t_c
+    _, combo = KFx._extrinsic_setup_phase_only(phase, ra, dec, theta_jn, psi, geometry(det), g)
+    phiRef = Phi(XAS, freqs[1], mc, eta, chi1, chi2) - 2pi * freqs[1] * delta + 3pi / 4 - 2 * phase
     A = Ampl(XAS, freqs, mc, eta, chi1, chi2, dL)
     P = Phi(XAS, freqs, mc, eta, chi1, chi2; t0 = 2pi * t / M_sec, phiRef = phiRef)
     return combo .* A .* cis.(P)
@@ -135,11 +140,13 @@ end
     for (fref, off) in ((30.0, 0.0), (45.0, 0.37), (300.0, 0.0))   # 300 Hz: past the inspiral join
         m1, m2, chi1, chi2 = TRUTHx[1:4]
         tstar = time_at_frequency(XAS, m1, m2, chi1, chi2, fref)
-        # t* = -Phi'(f) / 2 pi of the intrinsic phase (central difference of the array API)
+        # t* = -Phi'(f) / 2 pi of the intrinsic phase (central difference of the array API), measured from LAL's
+        # coalescence time: + LAL's hybrid time shift Delta
         mc, eta = KFx._chirp_mass_eta(m1, m2)
         dfd = 1e-3
         dphi = (Phi(XAS, fref + dfd, mc, eta, chi1, chi2) - Phi(XAS, fref - dfd, mc, eta, chi1, chi2)) / (2dfd)
-        @test isapprox(tstar, -dphi / 2pi; atol = 1e-7)
+        delta = _xas_hybrid_time_shift(eta, chi1, chi2) * (mc / eta^0.6 * GMsun_over_c3) / 2pi
+        @test isapprox(tstar, -dphi / 2pi + delta; atol = 1e-7)
         q = copy(pos); q[6, 1] += tstar + off
         @test isapprox(_xloglike(data, _xcfg(; time_ref_frequency = fref, time_ref_offset = off), q)[1], base; rtol = 1e-10)
     end

@@ -4,6 +4,7 @@ using GravitationalWaveBayes: smc_sample, NUTSConfig, NUTSBounds
 using Random
 using Statistics
 import LinearAlgebra
+import Serialization
 
 # NUTSCore-level tests of the adaptive tempered SMC sampler (`SMCCore.jl`) on toy targets with a
 # known evidence: a uniform box prior times (a) a narrow Gaussian likelihood and (b) a bimodal
@@ -22,6 +23,23 @@ function _toy_tempered(logL_and_grad, betas)
     end
 end
 _toy_loglik(logL_and_grad) = (ll, pos) -> (for w in axes(pos, 2); ll[w] = logL_and_grad(view(pos, :, w))[1]; end; ll)
+
+@testset "SMC: max_beta_step caps the ladder" begin
+    # A flat likelihood: no information in the weights, so the conditional ESS goes to beta = 1 at once without a cap.
+    d, box, n = 2, 1.0, 64
+    lg(x) = (0.0, zeros(length(x)))
+    run(; kw...) = begin
+        rng = Random.Xoshiro(3)
+        betas = zeros(n)
+        cfg = NUTSConfig{Float64}(; max_treedepth=4, nwarmup=0, bounds=NUTSBounds(fill(-box, d), fill(box, d)))
+        smc_sample(box .* (2 .* rand(rng, d, n) .- 1), _toy_loglik(lg), _toy_tempered(lg, betas), betas; cfg=cfg, rng=rng, nfinal=2, kw...)
+    end
+    @test run().nstages == 1
+    capped = run(; max_beta_step=0.25)
+    @test capped.nstages == 4
+    @test capped.beta_schedule[end] == 1.0
+    @test all(diff(capped.beta_schedule) .<= 0.25 + 1e-12)
+end
 
 @testset "SMC: Gaussian likelihood, evidence and moments" begin
     d, sigma, box = 4, 0.1, 10.0
@@ -568,6 +586,19 @@ end
             round(mean(out[8]); digits=3), " (", grads[8], " gradients, sd x1 ", round(mean(x1sd[8]); digits=3), "; exact 1)")
     @test abs(mean(out[8]) - exact) < 0.3
     @test abs(mean(x1sd[8]) - 1) < 0.1
+    # pure random-walk moves (no nuts_beta), the gradient used only for the Hessian metric: still exact
+    rwz = Dict(0 => Float64[], 8 => Float64[]); rwsd = Dict(0 => Float64[], 8 => Float64[]); rwst = Dict(0 => 0, 8 => 0)
+    for hm in (0, 8), seed in 1:3
+        rng = Random.Xoshiro(70 + seed); betas = zeros(512)
+        r = smc_sample(box .* (2 .* rand(rng, d, 512) .- 1), _toy_loglik(lgb), hm == 0 ? nothing : _toy_tempered(lgb, betas), betas;
+                       cfg=cfg, rng=rng, nfinal=5, moves=:rw, logprior! = _box_logprior(box), hessian_metric=hm)
+        push!(rwz[hm], r.logZ); push!(rwsd[hm], std(vec(r.chain[1, :, :]))); rwst[hm] += r.n_loglik
+    end
+    println("  banana, RW only: logZ exact ", round(exact; digits=3), "; plain ", round(mean(rwz[0]); digits=3), " (",
+            rwst[0], " likelihood evaluations, sd x1 ", round(mean(rwsd[0]); digits=3), "), Hessian metric ",
+            round(mean(rwz[8]); digits=3), " (", rwst[8], ", sd x1 ", round(mean(rwsd[8]); digits=3), ")")
+    @test abs(mean(rwz[8]) - exact) < 0.3
+    @test abs(mean(rwsd[8]) - 1) < 0.1
 end
 
 @testset "SMC random-walk moves: periodic row wrapped, hard boundary rejected" begin
@@ -793,4 +824,36 @@ end
         @test all(abs.(vec(std(Xr; dims=2)) ./ sigma .- 1) .< 0.1)
         @test rr.independence_accept > 0.01
     end
+end
+
+@testset "SMC: checkpoint and resume reproduce an uninterrupted run" begin
+    d, sigma, box = 3, 0.1, 10.0
+    m = [1.0, -2.0, 0.5]
+    lg(x) = (-0.5 * sum(abs2, (x .- m) ./ sigma), -(x .- m) ./ sigma^2)
+    n = 64
+    bounds = NUTSBounds(fill(-box, d), fill(box, d))
+    cfg = NUTSConfig{Float64}(; max_treedepth=5, nwarmup=0, bounds=bounds)
+    function run(; kw...)
+        rng = Xoshiro(11)
+        betas = zeros(n)
+        pos0 = box .* (2 .* rand(rng, d, n) .- 1)
+        return smc_sample(pos0, _toy_loglik(lg), _toy_tempered(lg, betas), betas; cfg=cfg, rng=rng, nfinal=3, kw...)
+    end
+    states = NamedTuple[]
+    full = run(; checkpoint = st -> push!(states, st))
+    @test length(states) == full.nstages
+    @test length(states) >= 3
+    # a process that died after stage 2: only the state survives (through Serialization, as on disk), a fresh RNG
+    io = IOBuffer(); Serialization.serialize(io, states[2]); seekstart(io)
+    st = Serialization.deserialize(io)
+    res = run(; resume = st)
+    @test res.positions == full.positions
+    @test res.chain == full.chain
+    @test res.logZ == full.logZ
+    @test res.nstages == full.nstages
+    # a stage hook that says the likelihood changed: it did not, so weights are 1 and the evidence is unchanged at that step
+    nhook = Ref(0)
+    hk = run(; stage_hook = (s, p, l, b) -> (nhook[] += 1; s == 2))
+    @test nhook[] == hk.nstages
+    @test abs(hk.logZ - full.logZ) < 1.5
 end

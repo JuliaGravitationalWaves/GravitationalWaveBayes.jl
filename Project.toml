@@ -1,7 +1,7 @@
 name = "GravitationalWaveBayes"
 uuid = "bb89383c-bfde-40d4-a81c-ac32195f53dd"
 license = "GPL-3.0-or-later"
-version = "0.1.0"
+version = "0.2.0"
 authors = ["Paul Hopkins <paul.hopkins256@gmail.com>"]
 description = "GPU-native, differentiable parameter estimation for gravitational-wave signals, with a custom batched NUTS sampler and Phenom/EOB waveform models."
 
@@ -33,10 +33,11 @@ DelimitedFiles = "1"
 Enzyme = "0.13.216"
 FFTW = "1.10.0"
 GravitationalWaveData = "0.1"
-GravitationalWaveforms = "0.1"
+GravitationalWaveforms = "0.1.2"
 KernelAbstractions = "0.9.42"
 LinearAlgebra = "1"
 Random = "1"
+Printf = "1"
 SHA = "0.7, 1"
 Serialization = "1"
 StaticArrays = "1.9.19"
@@ -47,7 +48,8 @@ julia = "1.13"
 
 [extras]
 Aqua = "4c88cf16-eb10-579e-8560-4a9242c79595"
+Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["Aqua", "Test"]
+test = ["Aqua", "Printf", "Test"]

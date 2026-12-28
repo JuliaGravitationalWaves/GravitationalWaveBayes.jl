@@ -49,6 +49,7 @@ test_include("test_kernel_fused.jl")
 
 test_include("test_seobnr_tc_units.jl")
 
+test_include("test_distance_moments.jl")
 slow_include("test_enzyme_ka.jl", "Enzyme gradient through KernelAbstractions kernels (IMRPhenomD, single- and multi-detector)")
 
 slow_include("test_enzyme_ka_xas.jl", "Enzyme gradient through the fused KernelAbstractions kernel (IMRPhenomXAS)")
@@ -91,9 +92,17 @@ test_include("test_batched_nuts_gw_smoke.jl")
 test_include("test_pt_nuts_core.jl")
 
 test_include("test_smc_core.jl")
+test_include("test_smc_mix_coupling.jl")
+test_include("test_smc_adaptive_tries.jl")
 test_include("test_smc_mode_jumps.jl")
+test_include("test_chi_eff_reparam.jl")
+test_include("test_smc_phase_shear.jl")
+test_include("test_phase_sky.jl")
+test_include("test_smc_save_requests.jl")
+test_include("test_smc_delayed_acceptance.jl")
 
 test_include("test_smc_reference.jl")
+test_include("test_posthoc_evidence.jl")
 
 test_include("test_batched_nuts_pt_gw_smoke.jl")
 
@@ -113,6 +122,7 @@ test_include("test_calibration_psdfile.jl")
 test_include("test_diagnostics.jl")
 
 test_include("test_nuts_core_bounds.jl")
+test_include("test_nuts_core_balls.jl")
 
 # Diagonal mass-matrix adaptation (NUTSCore): pure-Julia analytic-Gaussian checks, no Enzyme/GPU.
 test_include("test_nuts_core_mass_matrix.jl")
@@ -135,3 +145,4 @@ slow_include("test_enzyme_ka_phenomxphm.jl", "Enzyme gradient through the fused 
 slow_include("test_enzyme_ka_phenomxhm.jl", "Enzyme gradient through the fused KernelAbstractions kernel (IMRPhenomXHM)")
 slow_include("test_enzyme_ka_phenomxhm_multi.jl", "Enzyme gradient through the fused KernelAbstractions kernel (IMRPhenomXHM, multi-detector H1+L1)")
 slow_include("test_enzyme_ka_relative_binning_phenomxhm.jl", "Enzyme gradient through the binned relative-binning kernel (IMRPhenomXHM)")
+slow_include("test_start_frequency.jl", "SEOBNRv5PHM waveform start-frequency policy (regression)")

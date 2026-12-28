@@ -15,17 +15,17 @@ function _manual_h_det_phenomxp(freqs::AbstractVector, physical::AbstractVector,
     mc = (mu / (m1 + m2))^(3 / 5) * (m1 + m2)
     eta = (m1 * m2) / (m1 + m2)^2
     M_sec = (mc / eta^0.6) * GravitationalWaveforms.GMsun_over_c3
-    t0 = 2 * pi * t_c / M_sec
-    phiRef = phase
-
     Fplus, Fcross = GravitationalWaveData.compute_antenna_response(detector, ra, dec, psi, gps_time)
 
     f_ref = freqs[1]
     setup = GravitationalWaveforms._xp_precession_setup(m1, m2, chi1x, chi1y, chi1, chi2x, chi2y, chi2,
                                               f_ref, theta_jn, phase)
+    # LAL's IMRPhenomXP: precessing final spin, LAL's (t_c, phase) frame (`KernelFused._xp_lal_frame`)
+    fs, tl, phiRef = GravitationalWaveBayes.KernelFused._xp_lal_frame(mc, eta, chi1, chi2, setup, t_c, f_ref, (; fref = 0.0))
+    t0 = 2 * pi * tl / M_sec
 
-    phi_coeffs = GravitationalWaveforms._xas_phi_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2; t0=t0, phiRef=phiRef)
-    ampl_coeffs = GravitationalWaveforms._xas_ampl_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2, dL)
+    phi_coeffs = GravitationalWaveforms._xas_phi_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2; t0=t0, phiRef=phiRef, final_spin_override=fs)
+    ampl_coeffs = GravitationalWaveforms._xas_ampl_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2, dL; final_spin_override=fs)
 
     h = Vector{ComplexF64}(undef, length(freqs))
     for (i, f) in enumerate(freqs)
@@ -159,8 +159,6 @@ end
         eta = (m1 * m2) / (m1 + m2)^2
         M_sec = (mc / eta^0.6) * GravitationalWaveforms.GMsun_over_c3
         delay = GravitationalWaveData.time_delay_from_geocenter(detector, ra, dec, gps_time)
-        t0 = 2 * pi * (t_c + delay) / M_sec
-        phiRef = phase
 
         Fplus, Fcross = GravitationalWaveData.compute_antenna_response(detector, ra, dec, psi, gps_time)
 
@@ -170,9 +168,12 @@ end
         # `_fused_waveform_likelihood_kernel_phenomxp_multi!` comment block.
         setup = GravitationalWaveforms._xp_precession_setup(m1, m2, chi1x, chi1y, chi1, chi2x, chi2y, chi2,
                                                   f_ref, theta_jn, phase)
+        # LAL's IMRPhenomXP frame and precessing final spin (`KernelFused._xp_lal_frame`), then the detector delay
+        fs, tl, phiRef = GravitationalWaveBayes.KernelFused._xp_lal_frame(mc, eta, chi1, chi2, setup, t_c, f_ref, (; fref = 0.0))
+        t0 = 2 * pi * (tl + delay) / M_sec
 
-        phi_coeffs = GravitationalWaveforms._xas_phi_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2; t0=t0, phiRef=phiRef)
-        ampl_coeffs = GravitationalWaveforms._xas_ampl_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2, dL)
+        phi_coeffs = GravitationalWaveforms._xas_phi_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2; t0=t0, phiRef=phiRef, final_spin_override=fs)
+        ampl_coeffs = GravitationalWaveforms._xas_ampl_coeffs(IMRPhenomXAS(), mc, eta, chi1, chi2, dL; final_spin_override=fs)
 
         h = Vector{ComplexF64}(undef, length(freqs))
         for (i, f) in enumerate(freqs)

@@ -5,7 +5,7 @@ using Random
 using Statistics
 
 # Learned mode jumps in SMC (`smc_sample(...; mode_jumps=true)`, `SMCCore._mode_jump_learn!` / `_mode_jump_tries!`).
-# The toy is experiments/widthcheck/toy_jump.jl's "pedestal" (Papers repo): a narrow high lobe (sd 0.03, 5% of the mass)
+# The toy is a "pedestal": a narrow high lobe (sd 0.03, 5% of the mass)
 # on a broad low pedestal next to a bulk Gaussian, in the box [-1, 1]^6. The lobe holds little weight until beta ~ 1, so
 # tempering resampling leaves it nearly empty and NUTS / RW cannot refill it at beta = 1 (the GW150914 XPHM corner).
 
@@ -237,4 +237,17 @@ end
                                           mode_jump_learn=:pca)
     @test_throws ArgumentError smc_sample(x0, llk, nothing, zeros(n); cfg, moves=:rw, logprior! = lp, mode_jumps=true,
                                           mode_jump_tail_frac=(0.0, 0.05))
+end
+
+# run_from_config: with `smc_mode_jumps` off the other jump keys are ignored, not passed to
+# `smc_sample` unconverted ("TypeError: mode_jump_learn expected Symbol").
+module _RFCModeJumpKeys
+include(joinpath(@__DIR__, "..", "scripts", "run_from_config.jl"))
+end
+@testset "run_from_config: mode-jump keys ignored when jumps are off" begin
+    off = (; mode_jumps=false, mode_jump_learn="tails", mode_jump_tries=12, mode_jump_adapt=[4, 0.1], nfinal=20)
+    @test _RFCModeJumpKeys._drop_mode_jump_keys(off) == (; mode_jumps=false, nfinal=20)
+    @test _RFCModeJumpKeys._drop_mode_jump_keys((; mode_jump_learn="tails")) == (;)
+    on = (; mode_jumps=true, mode_jump_learn="tails")
+    @test _RFCModeJumpKeys._drop_mode_jump_keys(on) === on
 end

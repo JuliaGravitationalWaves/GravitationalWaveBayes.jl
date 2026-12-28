@@ -98,7 +98,9 @@ const BNbp = GravitationalWaveBayes.BatchedNUTS
             end
         end
         @test worst_p < 1e-12
-        @test worst_t < 1e-12
+        # 2e-12 (was 1e-12): LAL's phase constant folded into phi5 / alpha0 / beta0 makes those coefficients
+        # larger, and the tangent round-off of the two equivalent implementations reached 1.1e-12
+        @test worst_t < 2e-12
     end
     # Hand-written gradient of the marginalized likelihood combination vs Enzyme, every option combination, with
     # (ll_plain, hh, zr, zi, dL) drawn so that the quadrature's node-placement clamps are active in some draws.

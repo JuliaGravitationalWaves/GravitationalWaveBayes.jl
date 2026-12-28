@@ -51,6 +51,20 @@ The precessing higher-mode models (IMRPhenomXPHM, SEOBNRv5PHM) cost far more per
 on a GPU with the random-walk/NUTS hybrid and the flow proposal, as in
 `scripts/configs/gw150914_h1l1_xphm223_r2_matched_calmarg_s44_cuda.toml`.
 
+### Precessing models: the phase coordinate
+
+With SEOBNRv5PHM the sampled phase is strongly correlated with time, masses and sky position, and a random walk crosses
+that ridge slowly. A chain can then look converged by its effective sample size while the spins still drift. Two options
+move the correlation out of the sampled phase without changing the posterior:
+
+- `smc_phase_shear`, `smc_phase_shear_mc`, `smc_phase_shear_lnq`: remove a term linear in time, chirp mass and ``\ln q``;
+- `smc_phase_sky = "H1"` (with `smc_sky_phase = -1`): remove the phase of the detector's (2,2) response.
+
+`likelihood.phase_ref_frequency` sets the frequency at which phase, spins and inclination are defined. Sampling at 50 to
+80 Hz instead of 20 Hz shortens the ridge further; the spins in the output are then the ones at that frequency.
+Judge convergence by comparing the first and last third of the recorded states and two or more seeds, not by the
+effective sample size alone.
+
 ## NUTS
 
 `type = "nuts"` with the default `method` runs `nwalkers` independent No-U-Turn chains. They adapt the step size by

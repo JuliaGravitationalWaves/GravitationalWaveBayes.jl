@@ -30,10 +30,12 @@ function _rb_data(dets, cfg, truth; seed = 3)
         g = rb.gmst
         dt_ref = rb.geo && rb.tref > 0 ? time_delay_from_geocenter_gmst(rb.dets[rb.tref], x[8], dec, g) : 0.0
         dt = rb.geo ? time_delay_from_geocenter_gmst(rb.dets[k], x[8], dec, g) - dt_ref : 0.0
-        tsec = x[6] - KFr._xas_time_shift(pc, KFr._lik_opts(cfg)) + dt
+        lik = KFr._lik_opts(cfg)
+        tk, phk = KFr._xas_lal_frame(pc, eta, x[3], x[4], x[6], x[7], FREQSr[1], lik)   # LAL's (t_c, phase)
+        tsec = tk - KFr._xas_time_shift(pc, lik) + dt
         Fp, Fc = antenna_response_gmst(rb.dets[k], x[8], dec, x[11], g)
         combo = Fp * 0.5 * (1 + cos(th)^2) - im * Fc * cos(th)
-        push!(hs, [KFr._xas_h(pc, ac, combo, tsec, x[7], f) for f in FREQSr])
+        push!(hs, [KFr._xas_h(pc, ac, combo, tsec, phk, f) for f in FREQSr])
     end
     # PSD scaled so the network optimal SNR is 25
     snr2 = sum(4 * 0.25 * sum(abs2.(h) ./ PSDr) for h in hs)
