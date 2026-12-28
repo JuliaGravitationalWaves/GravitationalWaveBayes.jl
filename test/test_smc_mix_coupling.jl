@@ -7,16 +7,16 @@ using Statistics
 
 # `smc_sample(...; mix_coupling = true)`: the beta schedule listens to the mutations (a stage that used its draw cap short of
 # `disp_target` makes the next increment smaller), and `smc_convergence`, the run verdict written to smc_summary.txt.
-# (GW151226 with IMRPhenomXPHM entered beta = 1 unmixed after a few large steps at max_mutate 100.)
+# (Otherwise a run can enter beta = 1 unmixed after a few large steps.)
 
 _st(beta, draws, cap, move; row = 1) = (; beta = Float64(beta), draws, cap, move = Float64(move), row)
 
 @testset "smc_convergence: verdicts on run shapes" begin
-    # converged GW150914 XPHM: one capped stage early (beta 0.057, t_c), then mixed to beta = 1
+    # converged: one capped stage early (beta 0.057, t_c), then mixed to beta = 1
     good = [_st(0.018, 100, 100, 0.92), _st(0.057, 100, 100, 0.35), _st(0.08, 100, 100, 0.89), _st(0.53, 46, 100, 1.0),
             _st(1.0, 19, 100, 1.01)]
     @test smc_convergence(good; final_ess_target = 1.0e4, final_ess_stop = 1.05e4, rhat = 1.2) == ("ok", String[])
-    # GW151226 XPHM (cap 100): the last three stages capped, beta = 1 at 0.23 of disp_target, Rhat 1.59
+    # not converged: the last three stages capped, beta = 1 at 0.23 of disp_target, Rhat 1.59
     bad = [_st(0.46, 100, 100, 0.88), _st(0.56, 18, 100, 1.0), _st(0.62, 100, 100, 0.34), _st(0.70, 100, 100, 0.35),
            _st(1.0, 100, 100, 0.23; row = 10)]
     v, why = smc_convergence(bad; final_ess_target = 1.0e4, final_ess_stop = NaN, rhat = 1.59)
@@ -25,7 +25,7 @@ _st(beta, draws, cap, move; row = 1) = (; beta = Float64(beta), draws, cap, move
     @test any(occursin("Rhat", r) for r in why)
     @test any(occursin("ESS target", r) for r in why)
     @test count(occursin("stage at beta", r) for r in why) == 2           # the capped late stages (beta 0.62, 0.70)
-    # GW190425 seed 45 (converged at Rhat 1.27, beta = 1 stage capped at 0.68): a warning, not a failure
+    # converged at Rhat 1.27 with the beta = 1 stage capped at 0.68: a warning, not a failure
     marg = [_st(0.43, 74, 100, 1.0), _st(0.86, 100, 100, 0.27), _st(1.0, 100, 100, 0.68)]
     v, why = smc_convergence(marg; final_ess_target = 1.0e4, final_ess_stop = 1.1e4, rhat = 1.27)
     @test v == "warn"
@@ -33,7 +33,7 @@ _st(beta, draws, cap, move; row = 1) = (; beta = Float64(beta), draws, cap, move
     # Rhat alone; no ESS target set; an uncapped short last stage is fine whatever its move
     @test smc_convergence(good; rhat = 1.35)[1] == "warn"
     @test smc_convergence(good; rhat = 1.6)[1] == "fail"
-    # sampled only noise: mixed, ESS reached, low Rhat, but far below the fiducial (GW200115 XPHM)
+    # sampled only noise: mixed, ESS reached, low Rhat, but far below the fiducial
     v, why = smc_convergence(good; final_ess_target = 1.0e4, final_ess_stop = 1.2e4, rhat = 1.07, peak_gap = 56.2)
     @test v == "fail" && length(why) == 1 && occursin("missed the peak", why[1])
     @test smc_convergence(good; rhat = 1.2, peak_gap = 8.0)[1] == "ok"

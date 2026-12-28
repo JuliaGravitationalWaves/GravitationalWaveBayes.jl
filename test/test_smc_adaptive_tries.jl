@@ -7,7 +7,7 @@ using Serialization
 
 # `smc_sample(...; adapt_tries = true)`: the mode-jump / independence tries per draw set between RW stages from each move
 # type's movement per cost (`stage_tries`: ESJD = sum of squared standardized displacements of accepted moves) against the
-# random-walk step's. (GW151226 XPHM spent ~85% of its wall time in global tries accepting ~1%.)
+# random-walk step's. (Global tries with ~1% acceptance can otherwise take most of the wall time.)
 
 const _AT = GravitationalWaveBayes.NUTSCore
 

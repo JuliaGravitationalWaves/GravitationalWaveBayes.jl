@@ -31,8 +31,8 @@ const _PHM_NP = 14
 # rounds up to a power of two instead: up to 2x more samples, a 32 s GW190814 population needs 144737 -> 147000
 # instead of 262144). Values change only at the aliasing level (the sample spacing is 1 / (N df)).
 # `GRAVITATIONALWAVEBAYES_PHM_NFFT_PRIMES` = the largest prime factor allowed (2, 3, 5 or 7); default 2 = the power of two:
-# on a V100 (CUDA.jl 5 / CUFFT) a 4096-walker GW190814 run hit CUFFT_INTERNAL_ERROR at plan creation for N = 212625 =
-# 3^5 5^3 7 even in batches of 1024 (the 171500 = 2^2 5^3 7^3 A/B at stage 6 had worked), so 7-smooth stays opt-in.
+# on a V100 (CUDA.jl 5) CUFFT fails at plan creation (CUFFT_INTERNAL_ERROR) for some of the other lengths, e.g.
+# N = 212625 = 3^5 5^3 7, so 7-smooth stays opt-in.
 _phm_nfft_primes() = GPU.tuning(:PHM_NFFT_PRIMES, 2)
 function _phm_fastlen(n::Integer, pmax::Integer = _phm_nfft_primes())
     best = typemax(Int)
@@ -696,8 +696,8 @@ end
     return nothing
 end
 
-# Workgroup size of the walker-serial kernels (one thread per walker). 16 measured fastest on real data, GW250114, 1024 walkers
-# (V100, scripts/bench_phm_stages.jl): 748 us per walker against 763-782 at 32 and 792 at 64; 749 at 8.
+# Workgroup size of the walker-serial kernels (one thread per walker). 16 measured fastest on real data, 1024 walkers
+# (V100): 748 us per walker against 763-782 at 32 and 792 at 64; 749 at 8.
 # `GRAVITATIONALWAVEBAYES_PHM_WG` overrides it (`GPU.tuning`).
 _phm_wg(_) = GPU.tuning(:PHM_WG, 16)
 @kernel function _phm_walker_k!(body, args)

@@ -2,7 +2,7 @@ using Test
 using GravitationalWaveBayes
 const KFsf = GravitationalWaveBayes.KernelFused
 
-# Regression test of the SEOBNRv5PHM start-frequency policy (programme review, recommendation 1). The (2,2) mode starts at
+# Regression test of the SEOBNRv5PHM start-frequency policy. The (2,2) mode starts at
 # 0.9 f_low, or at a separation of 10.5 M if that is reached at a lower frequency, whatever the reference frequency of the phase
 # and spins; a reference below the start moves the start down to it. Any change to this rule changes every SEOBNR posterior,
 # so it must be a decision: change the number here with it.
@@ -33,11 +33,11 @@ _prep(m1, m2, flow, fphi; cfg = _cfg()) = KFsf._phm_prep_vals(m1, m2, 0.1, 0.1, 
     # explicit `waveform_start_frequency` (LVK fmin-template 20 x 2/3) overrides 0.9 f_low
     v = _prep(30.0, 25.0, 20.0, 50.0; cfg = _cfg(40 / 3))
     @test _f22(v[9], 55.0) ≈ 40 / 3 rtol = 1.0e-12
-    # mode turn-ons in band: m = 3, 4 start at m / 2 x the (2,2) start, what experiments/events/start_frequency.jl measures
+    # mode turn-ons in band: m = 3, 4 start at m / 2 x the (2,2) start
     f22 = START_FRACTION * 20.0
     @test 3 / 2 * f22 ≈ 27.0
     @test 2.0 * f22 ≈ 36.0
-    # The review's criterion (every mode in band from f_low: start <= f_low 2 / m_max): NOT met by the sampling rule, on purpose: the policy samples
-    # at 18 Hz and reweights the final posterior to 12 Hz (Papers experiments/events/start_reweight.jl; GW250114: ESS fraction 0.914 on 10240 draws).
+    # Every mode in band from f_low needs start <= f_low 2 / m_max, which the default does not meet: a lower start costs more. Set
+    # `waveform_start_frequency`, or reweight the final posterior to the lower start.
     @test_broken f22 <= 20.0 * 2 / MM_MAX
 end

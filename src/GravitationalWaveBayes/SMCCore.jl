@@ -243,8 +243,8 @@ _slowest_move(stat::Symbol, before, after, metric) =
 # A reference's log densities without gradients: its `logq!(lq, pos)` / `logprior!(lp, pos)` fields if it has them, else the
 # gradient versions with a scratch gradient. `logq!` remembers its last call and evaluates only the columns that changed:
 # a gradient-free move needs q0 at every proposal twice, in the base density and in `llk!`, and between the two only the
-# columns outside the support are replaced (by the current state). With a 400-kernel KDE on the host this was half the
-# wall time of a GPU run (GW200115 XPHM: 1472 s a stage, 597 s of it on the GPU).
+# columns outside the support are replaced (by the current state). With a 400-kernel KDE on the host this can be half the
+# wall time of a GPU run.
 function _reference_values(reference, ::Type{T}) where {T}
     plain(val, vg) = hasproperty(reference, val) ? getproperty(reference, val) :
                      (l, pos) -> (getproperty(reference, vg)(l, Matrix{T}(undef, size(pos)), pos); l)
@@ -1181,8 +1181,7 @@ Keywords:
   `nuts_max_mutate` in a hybrid's NUTS stages) with the slowest row short of `disp_target` makes the next increment keep a
   higher conditional ESS: `1 - (1 - target_cess) f` with `f = clamp(slowest / disp_target, mix_floor, 1)` (`mix_floor` 0.25),
   and blocks the `final_ess` jump to beta = 1. Without it the schedule follows the weights alone and an unmixed population can
-  be carried to beta = 1 in one step (V100: GW151226 XPHM 0.70 -> 1 after three unmixed stages, Rhat 1.6, the
-  release's low-q / high-spin tail missing). Every stage is recorded either way (`stage_mix` in the result).
+  be carried to beta = 1 in one step, missing tails of the posterior. Every stage is recorded either way (`stage_mix` in the result).
 - `final_ess` (`nothing` = off): a stage that would stop short of beta = 1 (in a hybrid only from the first NUTS
   stage on) goes to beta = 1 instead when the incremental weights' ESS / N there is >= `final_ess`. Only useful below
   `target_cess` (at or above it the target alone already decides).
@@ -2547,13 +2546,13 @@ end
 
 A run's convergence verdict, `"ok"`, `"warn"` or `"fail"`, with the reasons, from `smc_sample`'s `stage_mix` (every tempering
 stage's draws, cap and slowest move as a fraction of `disp_target`), the recorded phase's ESS stop and the chain's worst
-split-Rhat. Calibrated on V100 runs: converged runs end tempering with the last stage
-mixed (unmixed stages early on recover), the failed ones (GW151226 XPHM, GW190425 XP_NRTv3 seed 44, Rhat 1.6-2.1) entered
+split-Rhat. Calibrated on real-event runs: converged runs end tempering with the last stage
+mixed (unmixed stages early on recover), the failed ones (Rhat 1.6-2.1) entered
 beta = 1 at 0.2-0.3 of disp_target.
 
 - fail: the stage that reached beta = 1 used its draw cap below 0.5 of disp_target; worst Rhat > 1.5; the final draws' median
   logL is more than 20 below the relative-binning fiducial's (`peak_gap`): the particles never found the signal, and a
-  population that samples only noise mixes well and passes every other check (GW200115 XPHM)
+  population that samples only noise mixes well and passes every other check
 - warn: that stage capped below 1; a capped stage at beta >= 0.5 below 0.5; the recorded phase ended on request (`finished_early`); `unknown_stages` > 0 (a run
   started from another run's stage dump, whose mixing is not in `stage_mix`); the
   ESS target not reached; worst Rhat > 1.3

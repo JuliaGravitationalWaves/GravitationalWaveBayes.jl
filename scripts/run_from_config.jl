@@ -1557,7 +1557,7 @@ function _run_smc(data, model; nwalkers, step_size, max_treedepth, rng, enforce_
 end
 
 # Requests to a running SMC job: empty files in its output directory, looked for after every draw (scripts/smc_request.sh creates them).
-# A signal would hit the process anywhere, e.g. inside a device call (20 recorded GW190412 states lost to SIGINT).
+# A signal would hit the process anywhere, e.g. inside a device call, and lose recorded states.
 #   REQUEST_SAVE    write the checkpoint now and go on
 #   REQUEST_STOP    write the checkpoint and stop: `main` exits with code 75, `smc_resume = true` continues
 #   REQUEST_FINISH  end the recorded phase now (from 4 recorded states on; asked earlier, it waits) and write the normal outputs, the
@@ -1641,8 +1641,7 @@ end
 # chain, positions and every other output the physical phase.
 #
 # Mass-ratio term (`sampler.smc_phase_shear_lnq = b`, rad, default 0 = off): phase' = ... - b ln q (row 2 = q > 0). The chirp-mass slope
-# alone is not the ridge at small q: GW190814 v5PHM stage 5 (beta 0.116, top particles) has phase ~ pi 400 Hz t + 166 mc + 16 ln q,
-# coherence R 0.5-0.75 with all three terms and ~0.2 without ln q. Also a shear: Jacobian 1, d/dq gains (b / q) d/dphase.
+# alone is not the ridge at small q (GW190814-like signals), where the phase also winds with ln q. Also a shear: Jacobian 1, d/dq gains (b / q) d/dphase.
 struct PhaseShear
     f::Float64                                   # Hz, against the time row 6
     k::Float64                                   # rad / Msun, against the chirp-mass row 1
@@ -1708,8 +1707,8 @@ function _phase_shear(loglik!, lpg!, sr::Base.RefValue{PhaseShear}, pr)
     return ll2, lpg2
 end
 
-# Stage fit of the shear (`sampler.smc_phase_shear_fit = true`, GW190814 v5PHM: a shear scaled from another event left
-# the ridge wound, stage 5 hit the 400-draw cap). After every ladder stage the population's sampled phase' is fitted as
+# Stage fit of the shear (`sampler.smc_phase_shear_fit = true`; a shear scaled from another signal can leave
+# the ridge wound). After every ladder stage the population's sampled phase' is fitted as
 # c_g + w . u, u = the standardized (t, mc, ln q) rows, c_g one constant per sign of cos_theta_jn (row 10; the two inclination modes
 # have different phases): w maximises the mean resultant length R = sum_g n_g |mean_g exp(i (phase' - w . u))| / n. Grid search
 # (w_i in +-`smc_phase_shear_fit_width` rad per sd, step 1) on <= 1024 particles of one random half, refined on that half (steps 1/4,
@@ -1924,8 +1923,8 @@ end
 # isotropic spin map (`prior.spins = "isotropic"`, precessing 15-row models), row 3 is sampled as
 # u = chi_eff = (chi1z + q chi2z) / (1 + q) instead of y1z (`GravitationalWaveBayes.chi_eff_coords!`; inverse
 # `chi_eff_coords_inverse!`: the monotone cubic amax1 (y1z^2 + rho1^2) y1z = (1 + q) u - q chi2z). It straightens the
-# q / aligned-spin band a population-covariance random walk cannot follow (GW151226 XPHM: the low-q /
-# high-spin tail missed). Unlike the phase shear the map is not volume preserving: the prior in u gains
+# q / aligned-spin band a population-covariance random walk cannot follow (it can miss the
+# low-q / high-spin tail). Unlike the phase shear the map is not volume preserving: the prior in u gains
 # log|dy1z/du| = log(1 + q) - log(amax1 (3 y1z^2 + rho1^2)) (`chi_eff_coords_logjac!`; `_chi_eff_logprior`).
 # The sampler sees u; every likelihood closure is wrapped OUTSIDE the support guard (u -> y first, then the guard,
 # the spin map and the shear as before); prior draws (initial population, online flow's prior component) are mapped y -> u; every output (positions, chain, logp, stage dumps) is
@@ -2037,9 +2036,7 @@ end
 # v = phase' - s arg R_d(ra, dec, psi, cos_jn) / 2 instead of phase' (the sheared phase), R_d = F+ (1 + c^2) / 2 - i Fx c the (2,2)
 # response at detector d (`_resp22_arg`, as the sky-ring move's phase compensation) and s = `smc_sky_phase` (+-1, required). The
 # signal phase at d is 2 phase + arg R_d (sign s = -1 in our convention): v is the coordinate the compensation keeps, so a
-# random-walk step in sky / psi / inclination at fixed v moves along the wrapped phase manifold instead of off it. GW151226 v5PHM stage
-# 9 (beta 1, old run dumps): the population's v sits in two modes pi apart (R(2v) = 0.60 in both inclination groups), phase' has
-# R(2 phase') = 0.05. A shift of row 7 by a function of other rows (Jacobian 1, periodic in row 7): the prior, prior draws, the
+# random-walk step in sky / psi / inclination at fixed v moves along the wrapped phase manifold instead of off it. A shift of row 7 by a function of other rows (Jacobian 1, periodic in row 7): the prior, prior draws, the
 # support guard and the online flow / KDE are unchanged. arg R_d / 2 jumps by pi where R_d crosses the negative real axis: at fixed v
 # the physical phase jumps by pi there, which the (2,2) mode does not see (the odd-m modes flip sign; a bijection either way, so the
 # target stays exact). Every likelihood closure is wrapped (`_phase_sky`, outside the phase shear); with it the sky-ring and
@@ -2330,16 +2327,16 @@ end
 # distance marginalized): `marg` the sampler's per-curve distance-marginalized values, `plain` the per-curve plain ones
 # (both ncurves x nwalkers). SEOBNRv5PHM / IMRPhenomXPHM device likelihoods (the KA CPU backend without CUDA).
 # The closures are `W` walkers wide and evaluate more columns W at a time. Their device memory is ~40 B per (detector x bin)
-# per walker (and 24 B per curve, whatever W): at the sampler's 4096 walkers GW200105 (32 s, 3584 Hz) and GW190814 ran out of
-# memory on a 32 GB V100 here, after sampling, as GW151226 had on 16 GB. `_recon_width` bounds that per-walker
+# per walker (and 24 B per curve, whatever W): at 4096 walkers a 32 s segment
+# does not fit on a 32 GB GPU. `_recon_width` bounds that per-walker
 # part of ONE closure by `bytes` (two are built).
 function _recon_width(data, nw; bytes=2^31)
     dets = data isa AbstractVector ? data : [data]
     return clamp(fld(bytes, 40 * sum(d -> length(d.freqs), dets)), 1, nw)
 end
 # The recorded states whose (curve, d_L) is reconstructed (`sampler.smc_recon_samples`, default 40000; 0: all): every s-th state back
-# from the last, s the largest stride that still keeps at least that many draws. Four full-grid evaluations x 1000 curves per draw made
-# this a third of GW200115's wall time (369k draws, 45 min, for an ESS of 10^4). On 16 chains of 20 - 160 states the
+# from the last, s the largest stride that still keeps at least that many draws. Four full-grid evaluations x 1000 curves per draw can make
+# this a large part of the wall time. On 16 chains of 20 - 160 states the
 # default costs at most 12% of the smallest ESS over the parameters (median 6%: neighbouring states are strongly correlated) and moves
 # no 5 / 50 / 95% point by more than 0.04 sd; parameters that had a much larger ESS lose more of it.
 function _recon_states(nw, nd, nsamples)
@@ -3348,8 +3345,8 @@ function _run_sampler(cfg, config_path, data, model, prior, lik_opts; calibratio
             GravitationalWaveBayes.BatchedNUTS._EXPERIMENTAL_REVERSE_MODE_SEOBNR_GRADIENT[] = reverse_default
         end
         println("Final logp: ", result.logp, "  (all finite? ", all(isfinite, result.logp), ")")
-        # The draws before anything below can fail: the reconstruction builds new device closures. (GW151226, 16 s, 1024 walkers, 1000
-        # curves: out of memory on a 16 GB V100 there, 2.96 h after the start, with no chain written.)
+        # The draws before anything below can fail: the reconstruction builds new device closures and can run
+        # out of GPU memory.
         (write && haskey(result, :chain)) && serialize(joinpath(outdir, "draws_before_reconstruction.jls"),
                                                        (; positions=result.positions, logp=result.logp, chain=result.chain))
         if (lik_opts.marginalize_phase || lik_opts.marginalize_distance) && haskey(result, :pe_cfg)
